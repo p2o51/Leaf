@@ -19,22 +19,29 @@ public enum SyncStatus: Equatable, Sendable {
 
 public enum RunResult: Sendable { case done, retryLater, stopped }
 
+/// Notion's answers that are about one change, not the connection: the rest of the queue still goes out.
+private func isRefusal(_ failure: Error) -> Bool {
+    (failure as? NotionFailure).map { $0 == .invalidInput || $0 == .notFound } == true
+}
+
 /// Moves changes between the local [Store] and Notion, after Android's SyncEngine. Push drains the outbox
 /// in order; pull mirrors the wall and the essay rows and never overwrites anything still waiting to go
-/// out. Bodies are fetched one essay at a time: the open one, when it opens and while it stays open.
+/// out. A change that can't be sent stays in the outbox, which is also what keeps the pull off it. Bodies
+/// are fetched one essay at a time: the open one, when it opens and while it stays open.
 public actor SyncEngine {
     let store: Store
     let notion: LeafNotion
     let credentials: Credentials
     let newId: @Sendable () -> String
+    let clock: @Sendable () -> Int64
     public private(set) var status: SyncStatus = .idle
     private var onStatus: (@Sendable (SyncStatus) -> Void)?
-    private var busy = false
 
-    public init(store: Store, notion: LeafNotion, credentials: Credentials, newId: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }) {
+    public init(store: Store, notion: LeafNotion, credentials: Credentials, clock: @escaping @Sendable () -> Int64 = { Date().millis }, newId: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }) {
         self.store = store
         self.notion = notion
         self.credentials = credentials
+        self.clock = clock
         self.newId = newId
     }
 
@@ -45,12 +52,47 @@ public actor SyncEngine {
         onStatus?(s)
     }
 
-    /// One run at a time; a run asked for while one is going waits for it.
-    private func exclusive<T>(_ body: () async throws -> T) async rethrows -> T {
-        while busy { try? await Task.sleep(nanoseconds: 50_000_000) }
-        busy = true
-        defer { busy = false }
-        return try await body()
+    // ---- turns ----
+
+    private var busy = false
+    private var queue: [CheckedContinuation<Void, Never>] = []
+    private var current: Task<RunResult, Never>?
+    private var leaving = 0
+
+    private func takeTurn() async {
+        if !busy { busy = true; return }
+        await withCheckedContinuation { queue.append($0) }
+    }
+
+    private func endTurn() {
+        if queue.isEmpty { busy = false } else { queue.removeFirst().resume() }
+    }
+
+    /// Push, then (unless [pull] is false) pull the wall and the rows. One run at a time; a run asked for
+    /// while one is going waits for it. Cancelling the caller doesn't cut a run short: cut off between
+    /// Notion making a page and Leaf hearing its id, it would leave a page nobody knows.
+    @discardableResult
+    public func run(pull: Bool = true) async -> RunResult {
+        await Task {
+            await takeTurn()
+            defer { endTurn() }
+            if leaving > 0 { return .retryLater }
+            let work = Task { await sync(pull: pull) }
+            current = work
+            defer { current = nil }
+            return await work.value
+        }.value
+    }
+
+    /// Runs [change] with no sync under way, for swapping the database underneath. The sync in progress is
+    /// cancelled rather than waited for: it can sit in a backoff for minutes, and what it was doing is for
+    /// a database Leaf is leaving.
+    public func alone<T: Sendable>(_ change: @Sendable () async throws -> T) async rethrows -> T {
+        leaving += 1
+        current?.cancel()
+        await takeTurn()
+        defer { leaving -= 1; endTurn() }
+        return try await change()
     }
 
     private func withToken<T>(_ body: (String) async throws -> T) async throws -> T {
@@ -63,204 +105,251 @@ public actor SyncEngine {
         }
     }
 
-    /// Push, then (unless [pull] is false) pull the wall and the rows.
-    @discardableResult
-    public func run(pull: Bool = true) async -> RunResult {
-        await exclusive {
-            guard let c = await store.connection else { return .done }
-            set(.running)
-            do {
-                try await withToken { token in
-                    try await push(token, c)
-                    if pull { try await self.pull(token, c) }
-                }
+    private func sync(pull: Bool) async -> RunResult {
+        guard let c = await store.connection else { return .done }
+        set(.running)
+        do {
+            var unsent = 0
+            try await withToken { token in
+                unsent = try await push(token, c)
+                if pull { try await self.pull(token, c) }
+            }
+            set(unsent == 0 ? .idle : .needsAttention("\(unsent) 处修改没传上去，下次同步再试"))
+            return .done
+        } catch {
+            if Task.isCancelled {
                 set(.idle)
-                return .done
-            } catch let failure as NotionFailure {
-                switch failure {
-                case .rateLimited, .unavailable:
-                    set(.waiting(failure.message))
-                    return .retryLater
-                default:
-                    set(.needsAttention(failure.message))
-                    return .stopped
-                }
-            } catch {
+                return .retryLater
+            }
+            switch error as? NotionFailure ?? .unavailable {
+            case .rateLimited, .unavailable:
                 set(.waiting(NotionFailure.unavailable.message))
                 return .retryLater
+            case let failure:
+                set(.needsAttention(failure.message))
+                return .stopped
             }
         }
     }
 
     // ---- push ----
 
-    func push(_ token: String, _ c: Connection) async throws {
-        while let op = await store.nextOp() {
-            let finished: Bool
+    /// Sends everything waiting, in order. Returns how many essays and wall lines could not be sent.
+    func push(_ token: String, _ c: Connection) async throws -> Int {
+        var unsent = Set<String>()
+        // A change Notion refuses must not block the queue: it is stepped over and stays in it for the next
+        // run. Dropping it would let the next pull write over the words.
+        var steppedOver: Int64 = 0
+        while let op = await store.nextOp(after: steppedOver) {
+            try Task.checkCancellation()
             do {
-                finished = try await apply(token, c, op)
-            } catch let failure as NotionFailure where failure == .invalidInput || failure == .notFound {
-                // A change Notion rejects for good must not block the queue forever.
-                if op.attempts >= 2 {
-                    finished = true
+                try await apply(token, c, op)
+                await store.done(op)
+            } catch where isRefusal(error) {
+                // Only a removal carries nothing the person wrote, so only that may be let go.
+                if [.deleteBlock, .deleteEssay].contains(op.kind), op.attempts >= 2 {
+                    await store.done(op)
                 } else {
                     await store.failedOnce(op.seq)
-                    throw failure
+                    let holder = op.kind == .saveBlock ? await store.essayHolding(block: op.target) : nil
+                    unsent.insert(holder ?? op.target)
+                    steppedOver = op.seq
                 }
             }
-            if finished { await store.done(op.seq) }
         }
+        return unsent.count
     }
 
-    /// False when the local copy changed while it was being pushed, so the op runs again.
-    private func apply(_ token: String, _ c: Connection, _ op: OutboxOp) async throws -> Bool {
+    private func apply(_ token: String, _ c: Connection, _ op: OutboxOp) async throws {
         switch op.kind {
         case .deleteBlock:
+            // Someone put blocks inside it since: deleting it would take their words along. It comes back
+            // to the desk, shown, with the next fetch.
+            if try await notion.hasChildren(token, op.target) { return }
             try await notion.deleteBlock(token, op.target)
-            return true
         case .deleteEssay:
             try await notion.trashPage(token, op.target)
-            return true
         case .saveEssay:
-            guard let meta = await store.essay(op.target) else { return true }
-            var pageId = meta.pageId
-            if pageId == nil {
-                let id = try await notion.createPage(token, dataSourceId: c.dataSourceId, titleProperty: c.titleProperty, title: meta.title, type: LeafSchema.typeEssay)
-                await store.setNotionId(essayId: meta.id, pageId: id)
-                pageId = id
-            }
-            try await notion.updateEssay(token, titleProperty: c.titleProperty, pageId: pageId!, title: meta.title, color: meta.color, pinned: meta.pinned)
-            guard let now = await store.essay(meta.id) else { return true }
-            return now.title == meta.title && now.color == meta.color && now.pinned == meta.pinned
+            try await mending(token, c, op.target) { try await self.pushEssay(token, c, op) }
         case .saveBlock:
-            guard let essayId = await store.essayHolding(block: op.target) else { return true }
-            guard let row = await store.blocks(essayId).first(where: { $0.id == op.target }) else { return true }
-            try await pushBlock(token, essayId, row)
-            guard let now = await store.blocks(essayId).first(where: { $0.id == op.target }) else { return true }
-            return now.sameContent(row)
+            guard let essayId = await store.essayHolding(block: op.target) else { return }
+            try await mending(token, c, essayId) { try await self.pushBlock(token, c, essayId, op.target) }
         case .saveScribble:
-            guard let row = await store.scribble(op.target) else { return true }
-            if let blockId = row.notionId {
-                try await notion.updateBlock(token, blockId, NotionJSON.textUpdate("paragraph", row.text, row.color))
-            } else {
-                guard let created = try await notion.append(token, c.wallPageId, [NotionJSON.textBlock("paragraph", row.text, row.color)]).first else { return true }
-                var list = await store.scribbles
-                if let i = list.firstIndex(where: { $0.id == row.id }) {
-                    list[i].notionId = created
-                    await store.setScribbles(list)
-                } else {
-                    try await notion.deleteBlock(token, created)
-                }
-            }
-            return true
+            try await pushScribble(token, c, op.target)
         }
     }
 
-    private func pushBlock(_ token: String, _ essayId: String, _ row: Block) async throws {
-        // The essay's own saveEssay op is always earlier in the queue, so it has a page by now.
-        guard let pageId = await store.essay(essayId)?.pageId else { throw NotionFailure.invalidInput }
+    /// Runs [push] and, when Notion refuses because the essay's page was deleted there meanwhile, brings the
+    /// page back and tries once more: between a deletion and words that never got there, the words win.
+    private func mending(_ token: String, _ c: Connection, _ essayId: String, _ push: () async throws -> Void) async throws {
+        do {
+            try await push()
+        } catch where isRefusal(error) {
+            guard let page = await store.essay(essayId)?.pageId else { throw error }
+            switch try await notion.pageState(token, page, in: c.dataSourceId) {
+            case .here, .elsewhere:
+                throw error
+            case .trashed:
+                try await notion.restorePage(token, page)
+            case .missing:
+                // Only when it is really the page: a database no longer shared hides every page.
+                _ = try await notion.dataSource(token, c.dataSourceId)
+                await store.forgetPage(essayId)
+            }
+            try await push()
+        }
+    }
+
+    private func now(_ type: String, _ text: String) -> Sent { Sent(type: type, text: text, at: clock()) }
+
+    /// Runs a request that creates something. When Notion clearly said no, nothing was made and the note
+    /// that it was asked is taken back; in any other case the note stays for the next try.
+    private func creating<T>(_ request: () async throws -> T, takeBack: () async -> Void) async throws -> T {
+        do {
+            return try await request()
+        } catch let failure as NotionFailure where failure != .unavailable && failure != .invalidResponse {
+            await takeBack()
+            throw failure
+        }
+    }
+
+    /// The essay's page, created when it has none yet; nil when the essay is gone.
+    private func page(_ token: String, _ c: Connection, _ essayId: String) async throws -> String? {
+        guard let meta = await store.essay(essayId) else { return nil }
+        if let id = meta.pageId { return id }
+        var id: String?
+        if let sent = meta.sent { id = try await lostPage(token, c, sent) }
+        if id == nil {
+            await store.sending(essay: essayId, now("page", meta.title))
+            id = try await creating({
+                try await notion.createPage(token, dataSourceId: c.dataSourceId, titleProperty: c.titleProperty, title: meta.title, type: LeafSchema.typeEssay)
+            }, takeBack: { await store.sending(essay: essayId, nil) })
+        }
+        if await store.link(essay: essayId, page: id!) { return id }
+        // Deleted here while it was being created.
+        try await notion.trashPage(token, id!)
+        return nil
+    }
+
+    /// The page an unanswered create may have made: Leaf doesn't know it, it has that title and nothing in
+    /// it, and it is about as old.
+    private func lostPage(_ token: String, _ c: Connection, _ sent: Sent) async throws -> String? {
+        let known = Set(await store.essays.compactMap(\.pageId))
+        let margin: Int64 = 10 * 60_000
+        for row in try await notion.rows(token, dataSourceId: c.dataSourceId, titleProperty: c.titleProperty)
+        where !row.isWall && !known.contains(row.pageId) && row.title == sent.text && (row.createdAt ?? 0) >= sent.at - margin {
+            if try await notion.children(token, row.pageId, limit: 1).isEmpty { return row.pageId }
+        }
+        return nil
+    }
+
+    private func pushEssay(_ token: String, _ c: Connection, _ op: OutboxOp) async throws {
+        guard let page = try await page(token, c, op.target), let meta = await store.essay(op.target) else { return }
+        try await notion.updateEssay(token, titleProperty: c.titleProperty, pageId: page, title: meta.title, color: meta.color, pinned: meta.pinned)
+    }
+
+    private func pushBlock(_ token: String, _ c: Connection, _ essayId: String, _ blockId: String) async throws {
+        guard let row = await store.blocks(essayId).first(where: { $0.id == blockId }) else { return }
         let isDivider = row.type == Block.divider
         guard NotionJSON.textTypes.contains(row.type) || isDivider else { return }
-        if let blockId = row.notionId {
-            if !isDivider, !row.fixed {
-                try await notion.updateBlock(token, blockId, NotionJSON.textUpdate(row.type, row.text, row.color))
+        if let known = row.notionId {
+            if isDivider || row.fixed { return }
+            do {
+                try await notion.updateBlock(token, known, NotionJSON.textUpdate(row.type, row.text, row.color))
+                return
+            } catch where isRefusal(error) {
+                guard let page = await store.essay(essayId)?.pageId,
+                      try await notion.pageState(token, page, in: c.dataSourceId) != .trashed,
+                      try await notion.isGone(token, known) else { throw error }
+                // Deleted in Notion while the edit waited here: the words are written again.
+                await store.unlink(block: blockId, in: essayId)
             }
-            return
+        }
+        guard let page = try await page(token, c, essayId) else { return }
+        if let sent = row.sent, let made = try await lostBlock(token, page, sent) {
+            if await !store.link(block: blockId, in: essayId, type: sent.type, to: made) { try await notion.deleteBlock(token, made) }
+            // Linked with the words of back then; the ones it has now follow.
+            return try await pushBlock(token, c, essayId, blockId)
         }
         let json = isDivider ? NotionJSON.divider() : NotionJSON.textBlock(row.type, row.text, row.color)
-        let all = await store.blocks(essayId)
-        guard let position = all.firstIndex(where: { $0.id == row.id }) else { return }
-        let after = all[..<position].last(where: { $0.notionId != nil })?.notionId
-        // Nothing synced before it but something after: it is the new first block.
-        let atStart = after == nil && all[(position + 1)...].contains { $0.notionId != nil }
-        guard let created = try await notion.append(token, pageId, [json], after: after, atStart: atStart).first else { return }
+        await store.sending(block: blockId, in: essayId, now(row.type, row.text))
+        let made = try await creating({ try await append(token, page, essayId, blockId, json) }, takeBack: { await store.sending(block: blockId, in: essayId, nil) })
         // Removed, or restyled into another type, meanwhile: this block has no use, so it goes again.
-        let now = await store.blocks(essayId).first { $0.id == row.id }
-        if let now, now.type == row.type {
-            await store.setBlockNotionId(essayId: essayId, blockId: row.id, notionId: created)
-        } else {
-            try await notion.deleteBlock(token, created)
+        if await !store.link(block: blockId, in: essayId, type: row.type, to: made) { try await notion.deleteBlock(token, made) }
+    }
+
+    /// Writes a new block after its nearest neighbour Notion has. A neighbour deleted there can't be written
+    /// after; the next one up is tried instead, or the new block could never be sent.
+    private func append(_ token: String, _ page: String, _ essayId: String, _ blockId: String, _ json: JSON) async throws -> String {
+        let all = await store.blocks(essayId)
+        guard let position = all.firstIndex(where: { $0.id == blockId }) else { throw NotionFailure.notFound }
+        for neighbour in all[..<position].reversed().compactMap(\.notionId) {
+            do {
+                return try await notion.append(token, page, [json], after: neighbour)[0]
+            } catch where isRefusal(error) {
+                guard try await notion.isGone(token, neighbour) else { throw error }
+            }
         }
+        // Nothing synced before it but something after: it is the new first block.
+        return try await notion.append(token, page, [json], atStart: all[(position + 1)...].contains { $0.notionId != nil })[0]
+    }
+
+    private func lostBlock(_ token: String, _ page: String, _ sent: Sent) async throws -> String? {
+        let known = await store.knownBlocks()
+        return try await notion.essayBody(token, page).first { !known.contains($0.blockId) && $0.type == sent.type && $0.text == sent.text }?.blockId
+    }
+
+    private func pushScribble(_ token: String, _ c: Connection, _ id: String) async throws {
+        guard let row = await store.scribble(id) else { return }
+        if let block = row.notionId {
+            do {
+                try await notion.updateBlock(token, block, NotionJSON.textUpdate("paragraph", row.text, row.color))
+                return
+            } catch where isRefusal(error) {
+                guard try await notion.isGone(token, block) else { throw error }
+            }
+        }
+        var made: String?
+        if row.sent != nil {
+            let known = Set(await store.scribbles.compactMap(\.notionId))
+            made = try await notion.wallScribbles(token, c.wallPageId).first { !known.contains($0.blockId) && $0.imageUrl == nil && $0.text == row.text }?.blockId
+        }
+        if made == nil {
+            await store.sending(scribble: id, now("paragraph", row.text))
+            made = try await creating({ try await notion.append(token, c.wallPageId, [NotionJSON.textBlock("paragraph", row.text, row.color)])[0] },
+                                      takeBack: { await store.sending(scribble: id, nil) })
+        }
+        if await !store.link(scribble: id, to: made!) { try await notion.deleteBlock(token, made!) }
     }
 
     // ---- pull ----
 
     func pull(_ token: String, _ c: Connection) async throws {
-        try await pullWall(token, c)
+        await store.mirrorWall(try await notion.wallScribbles(token, c.wallPageId))
         try await pullEssays(token, c)
-    }
-
-    private func pullWall(_ token: String, _ c: Connection) async throws {
-        let remote = try await notion.wallScribbles(token, c.wallPageId)
-        let waiting = await store.pendingTargets()
-        let local = await store.scribbles
-        let byBlock = Dictionary(local.compactMap { s in s.notionId.map { ($0, s) } }, uniquingKeysWith: { a, _ in a })
-        var out: [Scribble] = remote.map { r in
-            if let mine = byBlock[r.blockId] {
-                if waiting.contains(mine.id) { return mine }
-                var s = mine
-                s.text = r.text
-                s.color = r.color
-                s.imageUrl = r.imageUrl ?? mine.imageUrl
-                return s
-            }
-            return Scribble(id: newId(), notionId: r.blockId, text: r.text, color: r.color, createdAt: r.createdAt, imageUrl: r.imageUrl)
-        }
-        // Written here and not yet in Notion: keep them.
-        out += local.filter { $0.notionId == nil }
-        out.sort { $0.createdAt > $1.createdAt }
-        if out != local { await store.setScribbles(out) }
     }
 
     private func pullEssays(_ token: String, _ c: Connection) async throws {
         let rows = try await notion.rows(token, dataSourceId: c.dataSourceId, titleProperty: c.titleProperty)
             .filter { !$0.isWall && $0.pageId != c.wallPageId }
-        let waiting = await store.pendingTargets()
-        let local = await store.essays
-        let byPage = Dictionary(local.compactMap { e in e.pageId.map { ($0, e) } }, uniquingKeysWith: { a, _ in a })
-        var metas: [EssayMeta] = []
-        var needPreview: [EssayMeta] = []
-        for r in rows {
-            // Deleted here and not yet trashed in Notion: pulling it back would undo the delete.
-            if waiting.contains(r.pageId) { continue }
-            let mine = byPage[r.pageId]
-            if let mine, waiting.contains(mine.id) { continue }
-            let changed = mine == nil || mine!.editedAt != r.editedAt
-            let meta = EssayMeta(
-                id: mine?.id ?? newId(), pageId: r.pageId, title: r.title, color: r.color, pinned: r.pinned,
-                editedAt: r.editedAt, createdAt: r.createdAt ?? mine?.createdAt, tags: r.tags,
-                preview: mine?.preview ?? "", bodyLoaded: mine?.bodyLoaded == true && !changed, coverUrl: r.coverUrl
-            )
-            metas.append(meta)
-            if changed || meta.preview.isEmpty { needPreview.append(meta) }
-        }
         // Every row shows at once; previews follow, newest first, three at a time.
-        await store.upsertMeta(metas)
-        let remoteIds = Set(rows.map(\.pageId))
-        let gone = local.filter { $0.pageId != nil && !remoteIds.contains($0.pageId!) && !waiting.contains($0.id) }.map(\.id)
-        await store.removeEssays(gone)
-
-        for batch in stride(from: 0, to: needPreview.count, by: 3).map({ Array(needPreview[$0..<min($0 + 3, needPreview.count)]) }) {
-            let previews = try await withThrowingTaskGroup(of: (String, String).self) { group in
-                for meta in batch {
+        let needPreview = await store.mirrorEssays(rows)
+        // A page edited while the list was read in parts can slip through between two of them, so a page
+        // that isn't in the list is asked for before the copy here goes.
+        for meta in await store.missing(from: Set(rows.map(\.pageId))) {
+            if try await notion.pageState(token, meta.pageId!, in: c.dataSourceId) != .here { await store.removeEssay(meta.id) }
+        }
+        for start in stride(from: 0, to: needPreview.count, by: 3) {
+            try await withThrowingTaskGroup(of: (String, String).self) { group in
+                for meta in needPreview[start..<min(start + 3, needPreview.count)] {
                     group.addTask { [notion] in
                         let blocks = try await notion.children(token, meta.pageId!, limit: 8).compactMap(NotionJSON.bodyBlock)
                         let text = blocks.filter { NotionJSON.textTypes.contains($0.type) }.map(\.text).joined(separator: " ")
                         return (meta.id, String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400)))
                     }
                 }
-                var out: [String: String] = [:]
-                for try await (id, text) in group { out[id] = text }
-                return out
+                for try await (id, text) in group { await store.setPreview(id, text) }
             }
-            var updated: [EssayMeta] = []
-            for (id, text) in previews {
-                guard var meta = await store.essay(id), !(await store.pendingTargets().contains(id)) else { continue }
-                if meta.bodyLoaded { continue }
-                meta.preview = text
-                updated.append(meta)
-            }
-            await store.upsertMeta(updated)
         }
     }
 
@@ -271,24 +360,24 @@ public actor SyncEngine {
     /// Only that one page, and only while nothing of it waits to go out.
     public func refreshBody(_ essayId: String) async { await fetchBody(essayId, again: true) }
 
+    /// Doesn't wait for its turn behind a run, which can take minutes on a first sync or offline: the store
+    /// only takes the fetched body when nothing here changed meanwhile.
     private func fetchBody(_ essayId: String, again: Bool) async {
-        await exclusive {
-            // The blocks first: reading them is what finds out that their file is broken.
-            let before = await store.blocks(essayId)
-            guard await store.connection != nil, let meta = await store.essay(essayId), let pageId = meta.pageId else { return }
-            if meta.bodyLoaded && !again { return }
-            let waiting = await store.pendingTargets()
-            if waiting.contains(essayId) || before.contains(where: { waiting.contains($0.id) }) { return }
-            guard let remote = try? await withToken({ try await notion.essayBody($0, pageId) }) else { return }
-            // Blocks already known keep their local id, so an edit made from the old list still lands on them.
-            let known = Dictionary(before.compactMap { b in b.notionId.map { ($0, b.id) } }, uniquingKeysWith: { a, _ in a })
-            // A block deleted here whose deleteBlock hasn't gone out is still in Notion; its op targets the
-            // Notion id, so drop it from the fetched body rather than bring it back.
-            let fresh = remote.filter { !waiting.contains($0.blockId) }.map { r in
-                Block(id: known[r.blockId] ?? newId(), notionId: r.blockId, type: r.type, text: r.text, color: r.color, fixed: r.fixed, url: r.url)
-            }
-            await store.replaceBodyIfUnchanged(essayId, expected: before, with: fresh, preview: Store.preview(fresh))
+        // The blocks first: reading them is what finds out that their file is broken.
+        let before = await store.blocks(essayId)
+        guard await store.connection != nil, let meta = await store.essay(essayId), let page = meta.pageId else { return }
+        if meta.bodyLoaded && !again { return }
+        if await store.waits(essayId) { return }
+        let waiting = await store.pendingTargets()
+        guard let remote = try? await withToken({ try await notion.essayBody($0, page) }) else { return }
+        // Blocks already known keep their local id, so an edit made from the old list still lands on them.
+        let known = Dictionary(before.compactMap { b in b.notionId.map { ($0, b.id) } }, uniquingKeysWith: { a, _ in a })
+        // A block deleted here whose deleteBlock hasn't gone out is still in Notion; its op targets the
+        // Notion id, so drop it from the fetched body rather than bring it back.
+        let fresh = remote.filter { !waiting.contains($0.blockId) }.map { r in
+            Block(id: known[r.blockId] ?? newId(), notionId: r.blockId, type: r.type, text: r.text, color: r.color, fixed: r.fixed, url: r.url)
         }
+        await store.replaceBodyIfUnchanged(essayId, page: page, expected: before, with: fresh)
     }
 
     // ---- connecting ----

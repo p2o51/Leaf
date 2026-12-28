@@ -30,6 +30,14 @@ public enum NotionColor: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// What was sent to be created in Notion while no answer has come back. Notion may well have made it (the
+/// answer got lost, Leaf was quit), so the next try looks for this first and never makes a second one.
+public struct Sent: Codable, Equatable, Sendable {
+    public var type: String
+    public var text: String
+    public var at: Int64
+}
+
 /// One top-level block of an essay, as Leaf keeps it on this Mac. Mirrors Android's `EssayBlockEntity`:
 /// [id] is Leaf's own and never changes; [notionId] is filled once Notion has the block.
 public struct Block: Codable, Equatable, Identifiable, Sendable {
@@ -44,6 +52,7 @@ public struct Block: Codable, Equatable, Identifiable, Sendable {
     public var fixed: Bool
     /// An image's or file's URL as Notion last signed it (expires after an hour).
     public var url: String?
+    public var sent: Sent?
 
     public init(id: String, notionId: String? = nil, type: String = "paragraph", text: String = "", color: NotionColor = .default, fixed: Bool = false, url: String? = nil) {
         self.id = id
@@ -79,6 +88,7 @@ public struct EssayMeta: Codable, Equatable, Identifiable, Sendable {
     /// Whether [Store] holds this essay's body as Notion last had it.
     public var bodyLoaded: Bool
     public var coverUrl: String?
+    public var sent: Sent?
 
     public init(id: String, pageId: String? = nil, title: String = "", color: NotionColor = .default, pinned: Bool = false, editedAt: Int64, createdAt: Int64? = nil, tags: [String] = [], preview: String = "", bodyLoaded: Bool = false, coverUrl: String? = nil) {
         self.id = id
@@ -103,6 +113,7 @@ public struct Scribble: Codable, Equatable, Identifiable, Sendable {
     public var color: NotionColor
     public var createdAt: Int64
     public var imageUrl: String?
+    public var sent: Sent?
 
     public init(id: String, notionId: String? = nil, text: String, color: NotionColor = .default, createdAt: Int64, imageUrl: String? = nil) {
         self.id = id
@@ -142,6 +153,8 @@ public struct OutboxOp: Codable, Equatable, Sendable {
     /// A local essay / block / scribble id, or for deletes the Notion id.
     public var target: String
     public var attempts: Int
+    /// Goes up with every further change to the target, so a push only takes off what it really sent.
+    public var rev: Int?
 
     public init(seq: Int64, kind: Kind, target: String, attempts: Int = 0) {
         self.seq = seq

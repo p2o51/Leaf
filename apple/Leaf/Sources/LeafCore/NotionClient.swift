@@ -24,6 +24,9 @@ public enum NotionFailure: String, Error, Sendable {
         case 403: return .forbidden
         case 404: return .notFound
         case 429, 529: return .rateLimited
+        // A conflicting save is worth another try; any other 4xx is about this one request and stays wrong.
+        case 408, 409: return .unavailable
+        case 402..<500: return .invalidInput
         default: return .unavailable
         }
     }
@@ -73,12 +76,13 @@ public actor NotionClient {
         try await call(token, "GET", path, nil, query)
     }
 
-    public func post(_ token: String, _ path: String, _ body: JSON) async throws -> JSON {
-        try await call(token, "POST", path, body, [:])
+    /// [creates]: the request makes something new, so it is not repeated when Notion may already have done it.
+    public func post(_ token: String, _ path: String, _ body: JSON, creates: Bool = false) async throws -> JSON {
+        try await call(token, "POST", path, body, [:], creates: creates)
     }
 
-    public func patch(_ token: String, _ path: String, _ body: JSON) async throws -> JSON {
-        try await call(token, "PATCH", path, body, [:])
+    public func patch(_ token: String, _ path: String, _ body: JSON, creates: Bool = false) async throws -> JSON {
+        try await call(token, "PATCH", path, body, [:], creates: creates)
     }
 
     public func delete(_ token: String, _ path: String) async throws -> JSON {
@@ -96,7 +100,7 @@ public actor NotionClient {
         if wait > 0 { try await Task.sleep(nanoseconds: wait * 1_000_000) }
     }
 
-    private func call(_ token: String, _ method: String, _ path: String, _ body: JSON?, _ query: [String: String?]) async throws -> JSON {
+    private func call(_ token: String, _ method: String, _ path: String, _ body: JSON?, _ query: [String: String?], creates: Bool = false) async throws -> JSON {
         let clean = token.trimmingCharacters(in: .whitespaces)
         if clean.isEmpty || clean.contains("\n") || clean.contains("\r") { throw NotionFailure.unauthorized }
         var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
@@ -104,6 +108,7 @@ public actor NotionClient {
         if !items.isEmpty { components.queryItems = items }
         var request = URLRequest(url: components.url!)
         request.httpMethod = method
+        request.timeoutInterval = 30
         request.setValue("Bearer \(clean)", forHTTPHeaderField: "Authorization")
         request.setValue(Self.apiVersion, forHTTPHeaderField: "Notion-Version")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -118,10 +123,9 @@ public actor NotionClient {
             let answer: (Int, Int?, Data)
             do {
                 answer = try await transport.send(request)
-            } catch is CancellationError {
-                throw CancellationError()
             } catch {
-                if attempt == Self.maxRetries { throw NotionFailure.unavailable }
+                try Task.checkCancellation()
+                if creates || attempt == Self.maxRetries { throw NotionFailure.unavailable }
                 try await Task.sleep(nanoseconds: backoff(attempt) * 1_000_000)
                 continue
             }
@@ -130,7 +134,7 @@ public actor NotionClient {
                 guard let json = (try? JSONSerialization.jsonObject(with: data)) as? JSON else { throw NotionFailure.invalidResponse }
                 return json
             }
-            let retryable = [429, 500, 502, 503, 504, 529].contains(status)
+            let retryable = [429, 529].contains(status) || !creates && [500, 502, 503, 504].contains(status)
             if !retryable || attempt == Self.maxRetries { throw NotionFailure.from(status: status) }
             let wait = retryAfter.flatMap { (0...600).contains($0) ? UInt64($0) * 1000 : nil } ?? backoff(attempt)
             try await Task.sleep(nanoseconds: wait * 1_000_000)
@@ -159,6 +163,8 @@ public actor NotionClient {
         return "\(String(c[0..<8]))-\(String(c[8..<12]))-\(String(c[12..<16]))-\(String(c[16..<20]))-\(String(c[20..<32]))"
     }
 }
+
+public enum PageState: Sendable { case here, trashed, missing, elsewhere }
 
 /// The Notion calls Leaf makes, in Leaf's terms. Every call takes the token, so nothing here holds a secret.
 public struct LeafNotion: Sendable {
@@ -202,7 +208,7 @@ public struct LeafNotion: Sendable {
     }
 
     public func createPage(_ token: String, dataSourceId: String, titleProperty: String, title: String, type: String) async throws -> String {
-        let page = try await client.post(token, "pages", NotionJSON.newPage(dataSourceId: dataSourceId, titleProperty: titleProperty, title: title, type: type))
+        let page = try await client.post(token, "pages", NotionJSON.newPage(dataSourceId: dataSourceId, titleProperty: titleProperty, title: title, type: type), creates: true)
         guard let id = page["id"] as? String else { throw NotionFailure.invalidResponse }
         return id
     }
@@ -217,10 +223,30 @@ public struct LeafNotion: Sendable {
         } catch NotionFailure.notFound {}
     }
 
+    public func restorePage(_ token: String, _ pageId: String) async throws {
+        _ = try await client.patch(token, "pages/\(pageId)", ["in_trash": false])
+    }
+
+    /// What became of a page: still a row of [dataSourceId], in the trash, or out of Leaf's reach.
+    public func pageState(_ token: String, _ pageId: String, in dataSourceId: String) async throws -> PageState {
+        let page: JSON
+        do {
+            page = try await client.get(token, "pages/\(pageId)")
+        } catch NotionFailure.notFound {
+            return .missing
+        }
+        if page["in_trash"] as? Bool == true || page["archived"] as? Bool == true { return .trashed }
+        guard let parent = page["parent"] as? JSON, let type = parent["type"] as? String else { return .here }
+        func bare(_ id: String) -> String { id.replacingOccurrences(of: "-", with: "").lowercased() }
+        if let source = parent["data_source_id"] as? String { return bare(source) == bare(dataSourceId) ? .here : .elsewhere }
+        return ["page_id", "block_id", "workspace"].contains(type) ? .elsewhere : .here
+    }
+
     public func children(_ token: String, _ blockId: String, limit: Int? = nil) async throws -> [JSON] {
         if let limit {
             let page = try await client.get(token, "blocks/\(blockId)/children", query: ["page_size": String(min(max(limit, 1), 100))])
-            return page["results"] as? [JSON] ?? []
+            guard let results = page["results"] as? [JSON] else { throw NotionFailure.invalidResponse }
+            return results
         }
         return try await paginate { cursor in
             try await client.get(token, "blocks/\(blockId)/children", query: ["page_size": "100", "start_cursor": cursor])
@@ -237,8 +263,30 @@ public struct LeafNotion: Sendable {
 
     /// Appends blocks; returns the created block ids in order.
     public func append(_ token: String, _ parentId: String, _ blocks: [JSON], after: String? = nil, atStart: Bool = false) async throws -> [String] {
-        let response = try await client.patch(token, "blocks/\(parentId)/children", NotionJSON.children(blocks, after: after, atStart: atStart))
-        return (response["results"] as? [JSON] ?? []).compactMap { $0["id"] as? String }
+        let response = try await client.patch(token, "blocks/\(parentId)/children", NotionJSON.children(blocks, after: after, atStart: atStart), creates: true)
+        let ids = (response["results"] as? [JSON] ?? []).compactMap { $0["id"] as? String }
+        // Without the ids nothing could be linked; the next try finds the blocks by their words.
+        guard ids.count >= blocks.count else { throw NotionFailure.invalidResponse }
+        return ids
+    }
+
+    /// Whether a block is no longer in its page: deleted for good, or in the trash.
+    public func isGone(_ token: String, _ blockId: String) async throws -> Bool {
+        do {
+            let block = try await client.get(token, "blocks/\(blockId)")
+            return block["in_trash"] as? Bool == true || block["archived"] as? Bool == true
+        } catch NotionFailure.notFound {
+            return true
+        }
+    }
+
+    /// Whether other blocks sit inside this one; deleting it would take them along.
+    public func hasChildren(_ token: String, _ blockId: String) async throws -> Bool {
+        do {
+            return try await client.get(token, "blocks/\(blockId)")["has_children"] as? Bool == true
+        } catch NotionFailure.notFound {
+            return false
+        }
     }
 
     public func block(_ token: String, _ blockId: String) async throws -> RemoteBlock? {
@@ -263,11 +311,13 @@ public struct LeafNotion: Sendable {
         var cursor: String?
         repeat {
             let page = try await fetch(cursor)
-            out += page["results"] as? [JSON] ?? []
-            if page["has_more"] as? Bool == true, let next = page["next_cursor"] as? String, !next.isEmpty, seen.insert(next).inserted {
+            // Half a list must never pass for the whole one: whatever is missing from it looks deleted.
+            guard let results = page["results"] as? [JSON] else { throw NotionFailure.invalidResponse }
+            out += results
+            cursor = nil
+            if page["has_more"] as? Bool == true {
+                guard let next = page["next_cursor"] as? String, !next.isEmpty, seen.insert(next).inserted else { throw NotionFailure.invalidResponse }
                 cursor = next
-            } else {
-                cursor = nil
             }
         } while cursor != nil
         return out

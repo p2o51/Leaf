@@ -321,15 +321,22 @@ public actor Store {
 
     private func queue(_ kind: OutboxOp.Kind, _ target: String) {
         guard index.connection != nil else { return }
-        if kind != .deleteBlock, index.outbox.contains(where: { $0.kind == kind && $0.target == target }) { return }
+        if let i = index.outbox.firstIndex(where: { $0.kind == kind && $0.target == target }) {
+            // One op per target is enough, but a push that is out with the older words must not take it off.
+            index.outbox[i].rev = (index.outbox[i].rev ?? 0) + 1
+            return
+        }
         index.outbox.append(OutboxOp(seq: index.nextSeq, kind: kind, target: target))
         index.nextSeq += 1
     }
 
-    func nextOp() -> OutboxOp? { index.outbox.first }
+    /// The first op after [seq]; the push steps over what Notion refuses.
+    func nextOp(after seq: Int64) -> OutboxOp? { index.outbox.first { $0.seq > seq } }
 
-    func done(_ seq: Int64) {
-        index.outbox.removeAll { $0.seq == seq }
+    /// Takes [op] off the queue, unless its target changed since [op] was read: then it goes out again.
+    func done(_ op: OutboxOp) {
+        guard let i = index.outbox.firstIndex(where: { $0.seq == op.seq }), index.outbox[i].rev == op.rev else { return }
+        index.outbox.remove(at: i)
         changed()
     }
 
@@ -338,6 +345,13 @@ public actor Store {
             index.outbox[i].attempts += 1
             save()
         }
+    }
+
+    /// Whether anything of this essay, its card or a block, waits to go out.
+    func waits(_ essayId: String) -> Bool {
+        if index.outbox.isEmpty { return false }
+        let targets = pendingTargets()
+        return targets.contains(essayId) || blocks(essayId).contains { targets.contains($0.id) }
     }
 
     // ---- writes from sync ----
@@ -350,25 +364,100 @@ public actor Store {
         }
     }
 
-    func upsertMeta(_ metas: [EssayMeta]) {
-        if metas.isEmpty { return }
-        metas.forEach(replaceMeta)
-        changed()
-    }
-
-    func setNotionId(essayId: String, pageId: String) {
-        guard var meta = essay(essayId) else { return }
-        meta.pageId = pageId
+    /// The card's words before the body is loaded; an essay written in meanwhile knows better.
+    func setPreview(_ essayId: String, _ text: String) {
+        guard var meta = essay(essayId), !meta.bodyLoaded, !waits(essayId), meta.preview != text else { return }
+        meta.preview = text
         replaceMeta(meta)
         changed()
     }
 
-    func setBlockNotionId(essayId: String, blockId: String, notionId: String) {
+    /// Remembers what is about to be created, on the disk, before Notion is asked to; nil once Notion said no.
+    func sending(essay id: String, _ sent: Sent?) {
+        guard var meta = essay(id) else { return }
+        meta.sent = sent
+        replaceMeta(meta)
+        save()
+    }
+
+    func sending(block id: String, in essayId: String, _ sent: Sent?) {
         var list = blocks(essayId)
-        guard let i = list.firstIndex(where: { $0.id == blockId }) else { return }
-        list[i].notionId = notionId
+        guard let i = list.firstIndex(where: { $0.id == id }) else { return }
+        list[i].sent = sent
         setBlocks(essayId, list)
         save()
+    }
+
+    func sending(scribble id: String, _ sent: Sent?) {
+        guard let i = index.scribbles.firstIndex(where: { $0.id == id }) else { return }
+        index.scribbles[i].sent = sent
+        save()
+    }
+
+    // Each link ties a row to what Notion made for it without writing the row back, so words typed while
+    // the call was out survive. False when the row is gone (or restyled) and the new thing has no owner.
+
+    func link(essay id: String, page: String) -> Bool {
+        guard var meta = essay(id) else { return false }
+        meta.pageId = page
+        meta.sent = nil
+        replaceMeta(meta)
+        changed()
+        return true
+    }
+
+    func link(block id: String, in essayId: String, type: String, to notionId: String) -> Bool {
+        var list = blocks(essayId)
+        guard let i = list.firstIndex(where: { $0.id == id }) else { return false }
+        list[i].sent = nil
+        let fits = list[i].type == type
+        if fits { list[i].notionId = notionId }
+        setBlocks(essayId, list)
+        save()
+        return fits
+    }
+
+    func link(scribble id: String, to notionId: String) -> Bool {
+        guard let i = index.scribbles.firstIndex(where: { $0.id == id }) else { return false }
+        index.scribbles[i].notionId = notionId
+        index.scribbles[i].sent = nil
+        changed()
+        return true
+    }
+
+    /// The block was deleted in Notion while newer words waited here: it is made again.
+    func unlink(block id: String, in essayId: String) {
+        var list = blocks(essayId)
+        guard let i = list.firstIndex(where: { $0.id == id }) else { return }
+        list[i].notionId = nil
+        setBlocks(essayId, list)
+        save()
+    }
+
+    /// The page is gone from Notion for good while unsent words wait here: the essay goes up as a new one.
+    func forgetPage(_ essayId: String) {
+        guard var meta = essay(essayId) else { return }
+        meta.pageId = nil
+        replaceMeta(meta)
+        var list = blocks(essayId)
+        for i in list.indices { list[i].notionId = nil }
+        setBlocks(essayId, list)
+        queueWhole(essayId)
+        changed()
+    }
+
+    private static func sendable(_ block: Block) -> Bool {
+        NotionJSON.textTypes.contains(block.type) || block.type == Block.divider
+    }
+
+    private func queueWhole(_ essayId: String) {
+        queue(.saveEssay, essayId)
+        for block in blocks(essayId) where Self.sendable(block) { queue(.saveBlock, block.id) }
+    }
+
+    /// Every Notion block some essay here holds, or is about to delete.
+    func knownBlocks() -> Set<String> {
+        pendingTargets().union(index.essays.flatMap { blocks($0.id).compactMap(\.notionId) })
     }
 
     func essayHolding(block blockId: String) -> String? {
@@ -376,34 +465,86 @@ public actor Store {
         return nil
     }
 
-    func removeEssays(_ ids: [String]) {
-        if ids.isEmpty { return }
-        let set = Set(ids)
-        index.essays.removeAll { set.contains($0.id) }
-        ids.forEach(dropBody)
+    /// Essays whose page Notion's list no longer has and that hold nothing unsent.
+    func missing(from pages: Set<String>) -> [EssayMeta] {
+        index.essays.filter { $0.pageId.map { !pages.contains($0) } == true && !waits($0.id) }
+    }
+
+    /// Lets go of an essay deleted in Notion, unless something was written in it since.
+    func removeEssay(_ id: String) {
+        if waits(id) { return }
+        index.essays.removeAll { $0.id == id }
+        dropBody(id)
         changed()
     }
 
     func scribble(_ id: String) -> Scribble? { index.scribbles.first { $0.id == id } }
 
-    func setScribbles(_ list: [Scribble]) {
-        index.scribbles = list
+    /// The wall as Notion has it, in one step, so a line added here meanwhile stays.
+    func mirrorWall(_ remote: [RemoteScribble]) {
+        let local = index.scribbles
+        let waiting = pendingTargets()
+        let byBlock = Dictionary(local.compactMap { s in s.notionId.map { ($0, s) } }, uniquingKeysWith: { a, _ in a })
+        var out: [Scribble] = remote.map { r in
+            guard var s = byBlock[r.blockId] else {
+                return Scribble(id: newId(), notionId: r.blockId, text: r.text, color: r.color, createdAt: r.createdAt, imageUrl: r.imageUrl)
+            }
+            if waiting.contains(s.id) { return s }
+            s.text = r.text
+            s.color = r.color
+            s.imageUrl = r.imageUrl ?? s.imageUrl
+            return s
+        }
+        // Written here and not yet in Notion: keep them.
+        out += local.filter { $0.notionId == nil || (waiting.contains($0.id) && !remote.map(\.blockId).contains($0.notionId!)) }
+        out.sort { $0.createdAt > $1.createdAt }
+        if out == local { return }
+        index.scribbles = out
         changed()
+    }
+
+    /// The essay cards as Notion has them, in one step; an essay with anything unsent is left alone.
+    /// Returns the essays whose preview has to be fetched, in Notion's order.
+    func mirrorEssays(_ rows: [RemoteRow]) -> [EssayMeta] {
+        let waiting = pendingTargets()
+        let byPage = Dictionary(index.essays.compactMap { e in e.pageId.map { ($0, e) } }, uniquingKeysWith: { a, _ in a })
+        var needPreview: [EssayMeta] = []
+        for r in rows {
+            // Deleted here and not yet trashed in Notion: pulling it back would undo the delete.
+            if waiting.contains(r.pageId) { continue }
+            let mine = byPage[r.pageId]
+            if let mine, waits(mine.id) { continue }
+            let changed = mine == nil || mine!.editedAt != r.editedAt
+            let meta = EssayMeta(
+                id: mine?.id ?? newId(), pageId: r.pageId, title: r.title, color: r.color, pinned: r.pinned,
+                editedAt: r.editedAt, createdAt: r.createdAt ?? mine?.createdAt, tags: r.tags,
+                preview: mine?.preview ?? "", bodyLoaded: mine?.bodyLoaded == true && !changed, coverUrl: r.coverUrl
+            )
+            replaceMeta(meta)
+            if changed || (meta.preview.isEmpty && !meta.bodyLoaded) { needPreview.append(meta) }
+        }
+        if !rows.isEmpty { changed() }
+        return needPreview
     }
 
     /// Replaces the body with what Notion has, unless it changed since [expected] was read or something of
     /// it waits to go out: typing during the fetch wins over the fetched body.
     @discardableResult
-    func replaceBodyIfUnchanged(_ essayId: String, expected: [Block], with fresh: [Block], preview: String) -> Bool {
-        let waiting = pendingTargets()
-        let current = blocks(essayId)
-        if current != expected || waiting.contains(essayId) || current.contains(where: { waiting.contains($0.id) }) { return false }
-        setBlocks(essayId, fresh)
-        if var meta = essay(essayId) {
-            meta.bodyLoaded = true
-            meta.preview = preview
-            replaceMeta(meta)
+    func replaceBodyIfUnchanged(_ essayId: String, page: String, expected: [Block], with fresh: [Block]) -> Bool {
+        guard var meta = essay(essayId), meta.pageId == page, blocks(essayId) == expected, !waits(essayId) else { return false }
+        let unsent = expected.filter { $0.notionId == nil && Self.sendable($0) }
+        if !unsent.isEmpty {
+            // Words Notion never got and nobody queued (their op was lost): send them, don't drop them.
+            unsent.forEach { queue(.saveBlock, $0.id) }
+            changed()
+            return false
         }
+        let preview = Self.preview(fresh)
+        if meta.bodyLoaded, meta.preview == preview, fresh == expected { return true }
+        setBlocks(essayId, fresh)
+        meta.bodyLoaded = true
+        meta.preview = preview
+        replaceMeta(meta)
         changed()
         return true
     }
