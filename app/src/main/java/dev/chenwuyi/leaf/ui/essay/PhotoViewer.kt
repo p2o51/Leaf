@@ -1,6 +1,7 @@
 package dev.chenwuyi.leaf.ui.essay
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -32,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -50,8 +52,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import dev.chenwuyi.leaf.R
 import dev.chenwuyi.leaf.data.EssayBlock
 import dev.chenwuyi.leaf.ui.component.PictureView
@@ -98,6 +102,7 @@ internal fun PhotoViewer(
     if (photo != null) shown = photo
     var editing by remember(photo?.id) { mutableStateOf(false) }
     var menu by remember(photo?.id) { mutableStateOf(false) }
+    LightStatusIcons(photo != null)
     BackHandler(photo != null) { if (editing) editing = false else onDismiss() }
 
     AnimatedVisibility(
@@ -129,6 +134,19 @@ internal fun PhotoViewer(
             }
             CaptionArea(current.caption, editing, onCaption, onDone = { editing = false }, Modifier.align(Alignment.BottomCenter))
         }
+    }
+}
+
+/** The viewer is black in both themes, where the light theme's dark clock and battery cannot be seen. */
+@Composable
+private fun LightStatusIcons(on: Boolean) {
+    val window = LocalActivity.current?.window ?: return
+    val view = LocalView.current
+    DisposableEffect(on) {
+        val bars = WindowCompat.getInsetsController(window, view)
+        val before = bars.isAppearanceLightStatusBars
+        if (on) bars.isAppearanceLightStatusBars = false
+        onDispose { if (on) bars.isAppearanceLightStatusBars = before }
     }
 }
 
