@@ -614,4 +614,14 @@ class KeepUnsyncedTest {
         assertEquals(setOf("照片的说明"), words())
         assertEquals(1, ops().size)
     }
+
+    @Test
+    fun should_not_ask_about_an_essay_nobody_wrote_in_when_disconnecting() = runBlocking {
+        val leaf = connected()
+        leaf.repo.newEssay()
+        leaf.engine.run()
+        assertEquals(0, leaf.setup.disconnect())
+        assertNull(leaf.store.connection.value)
+        assertTrue(db.dao().allEssays().isEmpty())
+    }
 }

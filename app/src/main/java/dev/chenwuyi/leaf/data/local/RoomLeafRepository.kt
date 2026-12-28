@@ -105,10 +105,14 @@ class RoomLeafRepository(
     suspend fun photosInUse(): Set<String>? =
         if (dao.ownCount() == 0) null else dao.photosInUse().toSet() + undoablePhotos
 
+    /** Essays made since Leaf started: one of them can be open, waiting for its first word. */
+    private val madeHere: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     override suspend fun newEssay(): Essay {
         // One time for both: from here on, a later [Essay.editedAt] means something was changed.
         val now = clock()
         val e = Essay(newId(), "", listOf(EssayBlock.Paragraph(newId(), "")), NotionColor.Default, null, false, now, createdAt = now)
+        madeHere += e.id
         write {
             dao.upsertEssays(listOf(e.toEntity()))
             dao.upsertBlocks(e.blocks.mapIndexed { i, b -> b.toEntity(e.id, i, null) })
@@ -211,25 +215,29 @@ class RoomLeafRepository(
     }
 
     /**
-     * The + of an essay is queued for Notion at once. While that has not started, dropping it here is all it
-     * takes: Notion never hears of the essay. Should it start in the very moment between the check and the
-     * removal, the sync finds no essay to link its new page to and puts the page in the trash.
+     * The + of an essay is queued for Notion at once, but the sync makes no page for it while it is untouched,
+     * so dropping it here is all it takes: Notion never hears of the essay.
      */
     override suspend fun discardIfUntouched(essayId: String): Unit = editing {
         write {
-            val row = dao.essay(essayId) ?: return@write
-            if (row.pageId != null || beingCreated(essayId) || !row.untouched() || !dao.blocksOf(essayId).all { it.untouched() }) return@write
-            dao.dropOpsOf(essayId)
-            dao.deleteBlocksOf(listOf(essayId))
-            dao.deleteEssays(listOf(essayId))
+            discard(dao.essay(essayId) ?: return@write)
         }
     }
 
-    private fun EssayEntity.untouched() = !sample && createdAt == editedAt && title.isEmpty() && color == NotionColor.Default.apiName &&
-        !pinned && coverUrl == null && sampleCover == null && tags.isEmpty()
+    /**
+     * Untouched essays whose editor never got to say it was left, because Leaf was killed while it was open.
+     * For when Leaf starts; one made since then is left alone, it may be on screen.
+     */
+    suspend fun discardLeftovers(): Unit = editing {
+        write { dao.allEssays().filter { it.id !in madeHere }.forEach { discard(it) } }
+    }
 
-    private fun EssayBlockEntity.untouched() = blockId == null && type == "paragraph" && text.isEmpty() && color == NotionColor.Default.apiName &&
-        scribbleId == null && photo == null && !fixed
+    private suspend fun discard(row: EssayEntity) {
+        if (row.pageId != null || beingCreated(row.id) || !row.untouched(dao.blocksOf(row.id))) return
+        dao.dropOpsOf(row.id)
+        dao.deleteBlocksOf(listOf(row.id))
+        dao.deleteEssays(listOf(row.id))
+    }
 
     override suspend fun copyToEssay(scribbleIds: Set<String>, essayId: String?): String {
         val picked = dao.scribbles(scribbleIds).map { it.toScribble() }

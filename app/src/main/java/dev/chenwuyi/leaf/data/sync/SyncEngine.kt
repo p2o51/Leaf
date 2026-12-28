@@ -9,6 +9,7 @@ import dev.chenwuyi.leaf.data.local.OutboxEntity
 import dev.chenwuyi.leaf.data.local.OutboxOp
 import dev.chenwuyi.leaf.data.local.ScribbleEntity
 import dev.chenwuyi.leaf.data.local.tagColumn
+import dev.chenwuyi.leaf.data.local.untouched
 import dev.chenwuyi.leaf.data.notion.DataSourceInfo
 import dev.chenwuyi.leaf.data.notion.LeafNotion
 import dev.chenwuyi.leaf.data.notion.LeafSchema
@@ -259,9 +260,14 @@ class SyncEngine(
         }
     }
 
-    /** The essay's page, created when it has none yet; null when the essay was deleted while it was being created. */
+    /**
+     * The essay's page, created when it has none yet; null when the essay was deleted while it was being created,
+     * or when nobody has written in it: + alone leaves nothing in Notion. The first word is a change of its own,
+     * with its own op, so one typed right after this look still makes the page.
+     */
     private suspend fun pageOf(token: String, c: Connection, row: EssayEntity): String? {
         row.pageId?.let { return it }
+        if (row.untouched(dao.blocksOf(row.id))) return null
         creating += row.id
         val id = try {
             notion.createPage(token, source(c), row.title, LeafSchema.TypeEssay)

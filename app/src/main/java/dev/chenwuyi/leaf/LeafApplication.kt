@@ -63,6 +63,7 @@ class AppContainer(context: Context) {
 
     init {
         WidgetUpdates.start(context, scope, repository.scribbles)
+        scope.launch { runCatching { repository.discardLeftovers() } }
         // Unused photos only take up space; if anything about this fails, they stay.
         scope.launch(Dispatchers.IO) { runCatching { photos.sweep { repository.photosInUse() } } }
     }

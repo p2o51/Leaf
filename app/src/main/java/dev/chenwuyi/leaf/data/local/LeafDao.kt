@@ -214,6 +214,8 @@ interface LeafDao {
     @Transaction
     suspend fun leave(confirmed: Int): Int {
         queueUnsynced()
+        // An essay nobody has written in is nothing to lose, so it is not asked about.
+        allEssays().forEach { if (it.pageId == null && it.untouched(blocksOf(it.id))) dropOpsOf(it.id) }
         val unsent = unsentCount()
         if (unsent > confirmed) return unsent
         clearAll()
