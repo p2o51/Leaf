@@ -28,14 +28,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -54,23 +55,25 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chenwuyi.leaf.data.HomeFilter
 import dev.chenwuyi.leaf.data.PaneLayout
-import dev.chenwuyi.leaf.data.local.GallerySaver
 import dev.chenwuyi.leaf.data.Picture
+import dev.chenwuyi.leaf.data.local.GallerySaver
 import dev.chenwuyi.leaf.data.paneLayout
 import dev.chenwuyi.leaf.data.settings.VoiceHint
+import dev.chenwuyi.leaf.data.sync.ConnectPhase
+import dev.chenwuyi.leaf.data.sync.SyncStatus
+import dev.chenwuyi.leaf.data.voice.VoiceRecognizers
 import dev.chenwuyi.leaf.ui.capture.Capture
 import dev.chenwuyi.leaf.ui.capture.CaptureSheet
 import dev.chenwuyi.leaf.ui.capture.VoiceSession
 import dev.chenwuyi.leaf.ui.capture.canRecord
-import dev.chenwuyi.leaf.data.voice.VoiceRecognizers
 import dev.chenwuyi.leaf.ui.component.BackPreview
 import dev.chenwuyi.leaf.ui.component.DesktopCommand
 import dev.chenwuyi.leaf.ui.component.DesktopCommands
 import dev.chenwuyi.leaf.ui.component.LocalSharedTransitionScope
+import dev.chenwuyi.leaf.ui.component.LocalWallVisibilityScope
 import dev.chenwuyi.leaf.ui.component.PagePredictiveBack
 import dev.chenwuyi.leaf.ui.component.backPose
 import dev.chenwuyi.leaf.ui.component.rememberBackPreview
-import dev.chenwuyi.leaf.ui.component.LocalWallVisibilityScope
 import dev.chenwuyi.leaf.ui.essay.EditorSync
 import dev.chenwuyi.leaf.ui.essay.EssayEditor
 import dev.chenwuyi.leaf.ui.home.AddKind
@@ -78,12 +81,10 @@ import dev.chenwuyi.leaf.ui.home.AddMenu
 import dev.chenwuyi.leaf.ui.home.EssayActions
 import dev.chenwuyi.leaf.ui.home.HomeDrawer
 import dev.chenwuyi.leaf.ui.home.HomePane
-import dev.chenwuyi.leaf.ui.theme.LeafMotion
 import dev.chenwuyi.leaf.ui.settings.ConnectStep
 import dev.chenwuyi.leaf.ui.settings.SettingsScreen
-import dev.chenwuyi.leaf.data.sync.ConnectPhase
-import dev.chenwuyi.leaf.data.sync.SyncStatus
 import dev.chenwuyi.leaf.ui.settings.SettingsViewModel
+import dev.chenwuyi.leaf.ui.theme.LeafMotion
 import dev.chenwuyi.leaf.ui.wall.WallActions
 import dev.chenwuyi.leaf.ui.wall.WallScreen
 import kotlinx.coroutines.delay
@@ -365,7 +366,9 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopComm
             LaunchedEffect(Unit) { settingsBack.reset() }
             SettingsScreen(settings, onClose = { settingsOpen = false }, Modifier.backPose(settingsBack))
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 100.dp))
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 100.dp)) {
+            Snackbar(it, shape = MaterialTheme.shapes.medium)
+        }
     }
 }
 
