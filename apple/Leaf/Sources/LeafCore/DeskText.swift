@@ -72,6 +72,8 @@ public enum DeskText {
     /// heading the first time its run is edited, so the 写作台 shows it, unedited, instead.
     static func roundTrips(_ block: Block) -> Bool {
         if block.text.isEmpty { return true }
+        // The desk marks a shown block with this character; words that hold one can't sit beside it.
+        if block.text.utf16.contains(DeskPage.card) { return false }
         let lines = parse(prefix(block.type, 1) + block.text)
         return lines.count == 1 && lines[0].type == block.type && lines[0].text == block.text
     }
@@ -234,24 +236,71 @@ public enum DeskText {
         return out
     }
 
+    /// An empty paragraph: Notion's usual spacer. Its Markdown is only extra blank lines, so [parse] never sees it.
+    public static func blank(_ block: Block) -> Bool { block.type == "paragraph" && block.text.isEmpty }
+
     /// The run's blocks after its text became [text]: unchanged and edited blocks keep their ids (so
     /// Notion updates them in place), new ones get [newId]. Returns the blocks and the ids that are gone.
+    ///
+    /// Empty paragraphs are matched apart from the rest, as on Android. Matched in order with the others, a
+    /// spacer took over the edited paragraph after it (whose own block was then deleted), and any other
+    /// edit in the run deleted the spacers from Notion. Now one goes only when its blank lines do, or is
+    /// written into.
     public static func update(_ old: [Block], _ text: String, newId: () -> String) -> (blocks: [Block], gone: Set<String>) {
-        let lines = parse(text)
-        let pairs = match(old.map { Pair(type: $0.type, text: $0.text) }, lines.map { Pair(type: $0.type, text: $0.text) })
-        var used = Set<Int>()
-        let blocks = lines.enumerated().map { j, line -> Block in
-            if let i = pairs[j] {
-                used.insert(i)
-                var b = old[i]
-                b.text = line.text
-                b.type = line.type
-                return b
-            }
-            return Block(id: newId(), type: line.type, text: line.text)
+        let units = text.u16
+        let lines = parse(units)
+        let worded = old.indices.filter { !blank(old[$0]) }
+        var pairs = match(worded.map { Pair(type: old[$0].type, text: old[$0].text) }, lines.map { Pair(type: $0.type, text: $0.text) }).map { $0.map { worded[$0] } }
+        // The old blocks between line j's nearest matched neighbours: where a spacer may have been written into.
+        func gap(_ j: Int) -> Range<Int> {
+            let from = pairs[..<j].last { $0 != nil } ?? nil
+            let to = pairs[j...].first { $0 != nil } ?? nil
+            let start = (from ?? -1) + 1
+            return start..<max(start, to ?? old.count)
         }
-        let gone = Set(old.indices.filter { !used.contains($0) }.map { old[$0].id })
-        return (blocks, gone)
+        var used = Set(pairs.compactMap { $0 })
+        for j in pairs.indices where pairs[j] == nil {
+            if let i = gap(j).first(where: { !used.contains($0) && blank(old[$0]) }) {
+                pairs[j] = i
+                used.insert(i)
+            }
+        }
+        var blocks: [Block] = []
+        for j in 0...lines.count {
+            // A spacer is two line breaks of its own, on top of the two that part any pair of blocks.
+            let room = max(0, spare(units, lines, j) / 2)
+            for i in gap(j).filter({ !used.contains($0) && blank(old[$0]) }).prefix(room) {
+                used.insert(i)
+                blocks.append(old[i])
+            }
+            guard j < lines.count else { break }
+            if let i = pairs[j] {
+                var b = old[i]
+                b.text = lines[j].text
+                b.type = lines[j].type
+                blocks.append(b)
+            } else {
+                blocks.append(Block(id: newId(), type: lines[j].type, text: lines[j].text))
+            }
+        }
+        return (blocks, Set(old.indices.filter { !used.contains($0) }.map { old[$0].id }))
+    }
+
+    /// Line breaks before line [j] (or after the last) beyond the ones [render] puts between two blocks.
+    private static func spare(_ t: U16, _ lines: [DeskLine], _ j: Int) -> Int {
+        // With no words left at all, the run's first empty paragraph has no break of its own.
+        if lines.isEmpty { return t.filter { $0 == Ch.newline }.count + 2 }
+        var at = t.count
+        if j < lines.count {
+            at = lines[j].textStart
+            while at > 0, t[at - 1] != Ch.newline { at -= 1 }
+        }
+        var breaks = 0
+        while at > 0, t[at - 1] == Ch.newline || Ch.isBlank(t[at - 1]) {
+            at -= 1
+            if t[at] == Ch.newline { breaks += 1 }
+        }
+        return j == 0 || j == lines.count ? breaks : breaks - 2
     }
 
     struct Pair: Equatable {
