@@ -25,7 +25,14 @@ interface LeafRepository {
     suspend fun deleteScribbles(ids: Set<String>): List<Scribble>
     suspend fun restoreScribbles(scribbles: List<Scribble>)
     suspend fun newEssay(): Essay
-    suspend fun updateEssay(essay: Essay)
+
+    /**
+     * Stores the essay. The editor calls this for every key with the whole essay, so by the time its turn
+     * comes a copy may already have been replaced by a newer one: when [current] says so it is not written,
+     * and the store never falls behind the typing.
+     */
+    suspend fun updateEssay(essay: Essay, current: () -> Boolean = { true })
+
     /** Copies scribbles into [essayId], or a new essay when null. Returns the essay's id. */
     suspend fun copyToEssay(scribbleIds: Set<String>, essayId: String?): String
     /** Fetches an essay's body from Notion when it is not loaded yet (no-op when offline or unconnected). */
@@ -98,7 +105,8 @@ class InMemoryLeafRepository(
         essayState.update { list -> list.filterNot { it.id == essayId } }
     }
 
-    override suspend fun updateEssay(essay: Essay) {
+    override suspend fun updateEssay(essay: Essay, current: () -> Boolean) {
+        if (!current()) return
         essayState.update { list -> list.map { if (it.id == essay.id) essay.copy(editedAt = clock()) else it } }
     }
 

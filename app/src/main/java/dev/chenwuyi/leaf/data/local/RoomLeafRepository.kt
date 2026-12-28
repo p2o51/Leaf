@@ -118,7 +118,8 @@ class RoomLeafRepository(
     // Editor writes are launched per keystroke; one at a time keeps a removal from being written back.
     private val essayWrites = Mutex()
 
-    override suspend fun updateEssay(essay: Essay): Unit = editing {
+    override suspend fun updateEssay(essay: Essay, current: () -> Boolean): Unit = editing {
+        if (!current()) return@editing
         // Copying a picked photo is slow, so it happens before the transaction.
         val blocks = essay.blocks.map { it.storedPhoto() }
         write { store(essay.copy(blocks = blocks)) }

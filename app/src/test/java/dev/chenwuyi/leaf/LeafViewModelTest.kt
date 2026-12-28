@@ -4,6 +4,7 @@ import dev.chenwuyi.leaf.data.Essay
 import dev.chenwuyi.leaf.data.EssayBlock
 import dev.chenwuyi.leaf.data.HomeFilter
 import dev.chenwuyi.leaf.data.InMemoryLeafRepository
+import dev.chenwuyi.leaf.data.LeafRepository
 import dev.chenwuyi.leaf.data.NotionColor
 import dev.chenwuyi.leaf.data.Picture
 import dev.chenwuyi.leaf.data.SampleData
@@ -186,5 +187,26 @@ class LeafViewModelTest {
         vm.moveBlock("p", "c", 0)
         assertEquals(listOf("c", "a", "i1", "b"), repository.blockIds())
         assertEquals(listOf("c", "a", "b"), vm.blockIds())
+    }
+
+    @Test
+    fun should_write_only_the_newest_copy_when_keys_come_faster_than_writes() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val stored = mutableListOf<String>()
+        val memory = InMemoryLeafRepository(essays = SampleData.essays)
+        val slow = object : LeafRepository by memory {
+            private val writes = kotlinx.coroutines.sync.Mutex()
+            override suspend fun updateEssay(essay: Essay, current: () -> Boolean) {
+                writes.lock()
+                if (stored.isEmpty()) gate.await()
+                if (current()) stored += essay.title
+                writes.unlock()
+            }
+        }
+        val vm = LeafViewModel(slow)
+        val essay = SampleData.essays.first()
+        listOf("一", "一二", "一二三").forEach { vm.updateEssay(essay.copy(title = it)) }
+        gate.complete(Unit)
+        assertEquals(listOf("一二三"), stored)
     }
 }

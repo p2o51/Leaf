@@ -11,6 +11,7 @@ import dev.chenwuyi.leaf.data.Picture
 import dev.chenwuyi.leaf.data.Scribble
 import dev.chenwuyi.leaf.data.TagRules
 import dev.chenwuyi.leaf.data.WallSort
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.GlobalScope
@@ -174,8 +175,12 @@ class LeafViewModel(private val repository: LeafRepository, seed: suspend () -> 
         // The editor's draft no longer has a photo in its undo window; it goes back in before the write, so
         // an edit made meanwhile neither deletes it nor shifts the positions of the blocks around it.
         val full = withHidden(essay)
-        viewModelScope.launch { repository.updateEssay(full) }
+        typed[full.id] = full
+        viewModelScope.launch { repository.updateEssay(full) { typed[full.id] === full } }
     }
+
+    /** The editor's newest copy of each essay; the ones before it need no writing any more. */
+    private val typed = ConcurrentHashMap<String, Essay>()
 
     fun removeBlock(essayId: String, blockId: String) {
         viewModelScope.launch { repository.removeBlocks(essayId, setOf(blockId)) }
@@ -245,9 +250,13 @@ class LeafViewModel(private val repository: LeafRepository, seed: suspend () -> 
         viewModelScope.launch { repository.setCover(essayId, cover) }
     }
 
-    fun setPinned(essay: Essay, pinned: Boolean) = updateEssay(essay.copy(pinned = pinned))
+    fun setPinned(essay: Essay, pinned: Boolean) = change(essay.copy(pinned = pinned))
 
-    fun recolorEssay(essay: Essay, color: NotionColor) = updateEssay(essay.copy(color = color))
+    fun recolorEssay(essay: Essay, color: NotionColor) = change(essay.copy(color = color))
+
+    private fun change(essay: Essay) {
+        viewModelScope.launch { repository.updateEssay(withHidden(essay)) }
+    }
 
     /**
      * Takes the essay off the list at once and deletes it for good after [undoMillis], unless
