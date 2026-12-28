@@ -28,7 +28,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * The four ways to add something carry one set of names everywhere (51's review, round 1): 拍照 / 说一句 /
+ * The four ways to add something carry one set of names everywhere (51's review, round 1): 照片 / 说一句 /
  * 写一句 / 随笔 in the + menu, and the same 写一句 / 说一句 on the shortcuts, the widget and the tile. The
  * hold-to-talk hint shows once, in the voice sheet, after a few picks of 说一句 from the menu.
  */
@@ -40,7 +40,7 @@ class EntryNamesTest {
     fun should_list_photo_say_write_and_essay_when_the_add_menu_opens() {
         val activity = probe("home-phone-8-add-menu") { LeafTheme { AddMenu(true, {}, {}, {}, {}) } }
         val labels = AddKind.entries.map { it.label }
-        assertEquals(listOf("拍照", "说一句", "写一句", "随笔"), labels)
+        assertEquals(listOf("照片", "说一句", "写一句", "随笔"), labels)
         val shown = semanticsNodes(activity).flatMap { it.texts() }.filter { it in labels }
         assertEquals(labels, shown)
     }

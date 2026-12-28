@@ -56,7 +56,7 @@ import dev.chenwuyi.leaf.ui.theme.LocalLeafAccents
 // tells the scribbles (primary) from the essay (tertiary). The names are the ones the launcher shortcuts,
 // the widget and the quick settings tile use too, so each way in is called the same everywhere.
 enum class AddKind(val label: String, @DrawableRes val icon: Int) {
-    Photo("拍照", R.drawable.ic_sym_photo_camera),
+    Photo("照片", R.drawable.ic_sym_image),
     Voice("说一句", R.drawable.ic_sym_mic),
     Text("写一句", R.drawable.ic_sym_short_text),
     Essay("随笔", R.drawable.ic_sym_essay),
