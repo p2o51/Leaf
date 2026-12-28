@@ -44,20 +44,38 @@ struct ConnectionPane: View {
     @State private var busy = false
     @State private var error: String?
     @State private var auth = WebAuth()
+    /// Unsent changes that need a word before they are dropped or moved; nil when nothing is asked.
+    @State private var question: Question?
+
+    enum Question {
+        case disconnect(Int)
+        case move(Int, from: String)
+
+        var title: String {
+            switch self {
+            case .disconnect(let count): return "\(count) 处修改还没传到 Notion"
+            case .move(let count, let from): return "\(count) 处修改还没传到「\(from)」"
+            }
+        }
+    }
 
     var body: some View {
         Form {
-            if let c = model.connection {
+            if let c = model.connection, credential == nil {
                 LabeledContent("工作区", value: c.workspace)
                 LabeledContent("数据库", value: c.databaseName)
-                Button("断开连接") { model.disconnect() }
-                Text("断开后这台 Mac 上的副本会删掉，Notion 里的不动。").font(.caption).foregroundStyle(.secondary)
+                Button("重新登录") { Task { await signIn() } }.disabled(busy)
+                Button("断开连接") { Task { await disconnect() } }.disabled(busy)
+                Text("重新登录不会动这台 Mac 上的随笔，没传完的会接着传。断开后这台 Mac 上的副本会删掉，Notion 里的不动。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if case .needsAttention(let message) = model.status { Text(message).foregroundStyle(.orange) }
             } else if credential != nil {
                 Picker("用哪个数据库", selection: $picked) {
                     Text("请选择").tag(String?.none)
                     ForEach(sources) { Text($0.name).tag(Optional($0.id)) }
                 }
                 Button("连接") { Task { await connect() } }.disabled(picked == nil || busy)
+                Button("取消") { credential = nil; error = nil }.disabled(busy)
                 Text("Leaf 会在缺字段时补上「类型」「卡片颜色」「置顶」，并找到或新建「涂鸦墙」那一行。")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
@@ -71,6 +89,23 @@ struct ConnectionPane: View {
             if let error { Text(error).foregroundStyle(.orange) }
         }
         .padding()
+        .alert(question?.title ?? "", isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }), presenting: question) { question in
+            switch question {
+            case .disconnect(let count):
+                Button("断开并丢弃", role: .destructive) { Task { await disconnect(confirmed: count) } }
+            case .move(let count, _):
+                Button("传到新库") { Task { await connect(.carry) } }
+                Button("丢弃", role: .destructive) { Task { await connect(.discard(count)) } }
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func disconnect(confirmed: Int = 0) async {
+        busy = true
+        defer { busy = false }
+        let count = await model.disconnect(confirmed: confirmed)
+        if count > 0 { question = .disconnect(count) }
     }
 
     private func signIn() async {
@@ -107,6 +142,11 @@ struct ConnectionPane: View {
             sources = list
             credential = c
             picked = list.count == 1 ? list[0].id : nil
+            // Signing in again: straight back to the database Leaf already uses.
+            if let current = model.connection, list.contains(where: { $0.id == current.dataSourceId }) {
+                picked = current.dataSourceId
+                await connect()
+            }
             if list.isEmpty { error = "这个连接还看不到数据库：在 Notion 里把数据库分享给它" }
         } catch let e as NotionFailure {
             error = e.message
@@ -115,16 +155,22 @@ struct ConnectionPane: View {
         }
     }
 
-    private func connect() async {
+    private func connect(_ unsent: Unsent? = nil) async {
         guard let c = credential, let id = picked, let source = sources.first(where: { $0.id == id }) else { return }
         busy = true
         defer { busy = false }
         do {
-            try await model.connect(credential: c, workspace: workspace, picked: source)
+            let asked = try await model.connect(credential: c, workspace: workspace, picked: source, unsent: unsent)
+            if asked > 0 {
+                question = .move(asked, from: model.connection?.databaseName ?? "Notion")
+                return
+            }
             credential = nil
             token = ""
         } catch let e as NotionFailure {
             error = e.message
+        } catch is CredentialNotSaved {
+            error = "钥匙串没收下这次登录，别的都没动，请再试一次"
         } catch {
             self.error = NotionFailure.unavailable.message
         }
@@ -138,13 +184,25 @@ final class WebAuth: NSObject, ASWebAuthenticationPresentationContextProviding {
     @MainActor
     func start(_ url: URL, scheme: String) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
-            let s = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { callback, error in
-                if let callback { continuation.resume(returning: callback) } else { continuation.resume(throwing: error ?? CancellationError()) }
+            // Answered once: a session that won't start may also call its handler.
+            let once = Answer(continuation)
+            let s = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { @Sendable callback, error in
+                once.give(callback.map(Result.success) ?? .failure(error ?? CancellationError()))
             }
             s.presentationContextProvider = self
             s.prefersEphemeralWebBrowserSession = false
             session = s
-            if !s.start() { continuation.resume(throwing: CancellationError()) }
+            if !s.start() { once.give(.failure(CancellationError())) }
+        }
+    }
+
+    private final class Answer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<URL, Error>?
+        init(_ c: CheckedContinuation<URL, Error>) { continuation = c }
+        func give(_ result: Result<URL, Error>) {
+            let c = lock.withLock { defer { continuation = nil }; return continuation }
+            c?.resume(with: result)
         }
     }
 

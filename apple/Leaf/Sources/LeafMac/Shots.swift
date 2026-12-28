@@ -32,6 +32,9 @@ enum Shots {
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil && !($0 is NSPanel) }) else {
             print("CHECK FAIL no window"); NSApp.terminate(nil); return
         }
+        // This run's window size is not the one to open with next time.
+        window.setFrameAutosaveName("")
+        window.isRestorable = false
         NSApp.appearance = NSAppearance(named: .aqua)
         window.setFrame(NSRect(x: 80, y: 80, width: 1280, height: 820), display: true)
         NSApp.activate(ignoringOtherApps: true)
@@ -166,16 +169,29 @@ enum Shots {
         await wait(1.4)
         if let settings = NSApp.windows.first(where: { $0 !== window && $0.isVisible && $0.contentView != nil && $0.frame.width > 200 }) {
             await shot(settings, dir, "18-设置")
+            // Connected, with no login behind it: nothing is asked of Notion, and it says to sign in again.
+            await model.store.connect(Connection(workspace: "样例工作区", dataSourceId: "none", databaseName: "随笔", titleProperty: "Name", wallPageId: "none"))
+            await model.reload()
+            await model.runSync()
+            await wait(0.6)
+            await shot(settings, dir, "19-设置-已连接")
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+            await wait(0.6)
+            await shot(settings, dir, "20-深色-设置-已连接")
+            NSApp.appearance = NSAppearance(named: .aqua)
         } else {
             check(false, "设置窗口打开了")
         }
+        // 14. Quit right after a word: with --data, the folder shows afterwards whether it was kept.
+        model.openDesk?.insert("退出前的最后一句。", pasted: false)
         finish(dir)
     }
 
     private static func finish(_ dir: URL) {
         try? (checks.joined(separator: "\n") + "\n").write(to: dir.appendingPathComponent("checks.txt"), atomically: true, encoding: .utf8)
         print("SHOTS DONE \(dir.path)")
-        NSApp.terminate(nil)
+        // As ⌘Q does, from the run loop: inside this task the main actor would be busy waiting for itself.
+        NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
     }
 
     /// The real on-screen pixels when the process may record the screen, otherwise AppKit's own drawing

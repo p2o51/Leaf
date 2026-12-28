@@ -18,6 +18,6 @@ let package = Package(
             dependencies: ["LeafCore"],
             path: "Sources/LeafMac"
         ),
-        .testTarget(name: "LeafCoreTests", dependencies: ["LeafCore"], path: "Tests/LeafCoreTests"),
+        .testTarget(name: "LeafCoreTests", dependencies: ["LeafCore", "LeafMac"], path: "Tests/LeafCoreTests"),
     ]
 )

@@ -34,6 +34,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// ⌘Q, the last window closing, logging out: what was typed in the last moment is written down first.
+    /// Notion gets it at the next start if there is no time now.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model = AppModel.shared, model.lock != nil else { return .terminateNow }
+        Task { @MainActor in
+            await model.flush()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 }
 
 /// Menus and shortcuts. Same keys as the Android desk with ⌘ for Ctrl: ⌘D cycles focus, ⌘T typewriter,

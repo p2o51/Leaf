@@ -7,9 +7,16 @@ final class DeskTextView: NSTextView {
     var pasting = false
 
     override func paste(_ sender: Any?) {
+        guard let string = NSPasteboard.general.string(forType: .string) else { return NSSound.beep() }
         pasting = true
         defer { pasting = false }
-        pasteAsPlainText(sender)
+        insertText(Self.clean(string), replacementRange: rangeForUserTextChange)
+    }
+
+    /// Words copied off a page with photos carry the cards' own character, which the desk must refuse;
+    /// other systems' line ends would stay in the words sent to Notion.
+    static func clean(_ string: String) -> String {
+        string.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").replacingOccurrences(of: "\u{FFFC}", with: "")
     }
 
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
@@ -27,7 +34,9 @@ final class DeskTextView: NSTextView {
 @MainActor
 final class DeskController: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
     static let writeAfter: TimeInterval = 0.6
-    static let attachmentChar: unichar = 0xFFFC
+    /// Somebody who never pauses is still written down this often.
+    static var writeAtLeastEvery: TimeInterval = 5
+    static let attachmentChar: unichar = DeskPage.card
     static let column: CGFloat = 680
 
     let scrollView = NSScrollView()
@@ -36,20 +45,24 @@ final class DeskController: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
     private let settings: DeskSettings
     private(set) var essayId: String?
 
-    /// The page between edits: what each slot holds. Slot k is the run before shown block k; the last slot
-    /// follows the last shown block.
-    private var runs: [[Block]] = [[]]
-    private var shown: [Block] = []
-    /// Each slot's Markdown as last written, and the title.
-    private var writtenRuns: [String] = [""]
-    private var writtenTitle = ""
+    /// The essay as last laid out or written.
+    private var page = DeskPage(title: "", blocks: [])
     /// Per UTF-16 character of the whole text: typed or pasted.
     private var origins: [Origin] = []
     private var hits: [StyleHit] = []
 
     private var loading = false
-    private var dirty = false
+    /// Typed and not yet handed to the store.
+    private(set) var unwritten = false
+    private var unwrittenSince = Date.distantPast
+    /// Counts edits, so that what was fetched for the page is dropped when a key came in between.
+    private var edits = 0
+    private var lastEdit = Date.distantPast
     private var writeTimer: Timer?
+    private var adoptTimer: Timer?
+    /// The input method is composing: letters on the page that are not words yet. Replacing the text now,
+    /// or touching the selection, would throw the composition away.
+    private var composing: Bool { textView.hasMarkedText() }
     private var styleTask: Task<Void, Never>?
     private var bag: Set<AnyCancellable> = []
 
@@ -95,6 +108,9 @@ final class DeskController: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
 
         scrollView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(recenter), name: NSView.frameDidChangeNotification, object: scrollView)
+        NotificationCenter.default.addObserver(self, selector: #selector(leaving), name: NSApplication.didResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(closing), name: NSWindow.willCloseNotification, object: nil)
+        model.desks.add(self)
 
         settings.$font.dropFirst().sink { [weak self] _ in Task { @MainActor in self?.restyleAll() } }.store(in: &bag)
         settings.$textSize.dropFirst().sink { [weak self] _ in Task { @MainActor in self?.restyleAll() } }.store(in: &bag)
@@ -137,110 +153,80 @@ final class DeskController: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
     private var opening: String?
 
     func open(_ essayId: String) async {
-        writeNow()
+        writeNow(finishing: true)
         opening = essayId
         textView.isEditable = false
         await model.open(essayId)
         // Another essay was picked while this one was fetched: that open wins.
         guard opening == essayId else { return }
-        self.essayId = essayId
-        await load(caret: nil)
+        let stored = await model.store.page(essayId)
+        let spans = await model.store.origins(essayId)
         guard opening == essayId else { return }
+        self.essayId = essayId
+        show(DeskPage(title: stored?.title ?? "", blocks: stored?.blocks ?? []), spans, keepCaret: false)
         opening = nil
         textView.isEditable = true
         model.openDesk = self
         textView.window?.makeFirstResponder(textView)
     }
 
-    /// Lays the page out from the store. [caret] keeps the cursor near where it was when adopting news.
-    private func load(caret: Int?) async {
-        guard let id = essayId else { return }
-        let title = await model.store.essay(id)?.title ?? ""
-        let blocks = await model.store.blocks(id)
-        let spans = await model.store.origins(id)
-        guard id == essayId else { return }
-
-        let parts = DeskText.parts(blocks)
-        shown = []
-        runs = [[]]
-        for part in parts {
-            switch part {
-            case .text(_, let b): runs[runs.count - 1] = b
-            case .shown(let b): shown.append(b); runs.append([])
-            }
+    /// Lays [page] out in the text view. [keepCaret] leaves the cursor at the words it was at.
+    private func show(_ page: DeskPage, _ spans: [String: [OriginSpan]], keepCaret: Bool) {
+        self.page = page
+        let (text, marks) = page.layout(spans)
+        let doc = NSMutableAttributedString(string: text, attributes: baseAttributes)
+        var card = 0
+        for (at, unit) in text.utf16.enumerated() where unit == Self.attachmentChar {
+            doc.addAttribute(.attachment, value: attachment(for: page.shown[card]), range: NSRange(location: at, length: 1))
+            card += 1
         }
-
-        // Build the text and its origins: title, then each slot's Markdown and the shown blocks.
-        let doc = NSMutableAttributedString()
-        var marks: [Origin] = []
-        func add(_ s: String) {
-            doc.append(NSAttributedString(string: s, attributes: baseAttributes))
-            marks += Array(repeating: .typed, count: s.utf16.count)
-        }
-        add(title)
-        writtenTitle = title
-        writtenRuns = []
-        for k in runs.indices {
-            let rendered = DeskText.render(runs[k])
-            writtenRuns.append(rendered.text)
-            if !rendered.text.isEmpty {
-                add("\n\n")
-                let laid = DeskOrigins.lay(rendered.text.utf16.count, rendered.starts, runs[k].map { spans[$0.id] ?? [] })
-                doc.append(NSAttributedString(string: rendered.text, attributes: baseAttributes))
-                marks += laid
-            }
-            if k < shown.count {
-                add("\n\n")
-                let card = NSMutableAttributedString(attachment: attachment(for: shown[k]))
-                card.addAttributes(baseAttributes, range: NSRange(location: 0, length: card.length))
-                doc.append(card)
-                marks.append(.typed)
-            }
-        }
-        if runs.last?.isEmpty != false { add("\n\n") }
+        let before = textView.string
+        let selection = textView.selectedRange()
 
         loading = true
         textView.textStorage?.setAttributedString(doc)
         origins = marks
         styleMarkdown(in: NSRange(location: 0, length: doc.length))
         loading = false
-        dirty = false
+        unwritten = false
+        // Undoing an edit of the old text would put its characters into the wrong place of this one.
         textView.undoManager?.removeAllActions()
         textView.typingAttributes = baseAttributes
 
-        let ns = textView.string as NSString
-        let at = caret.map { min($0, ns.length) } ?? (title.isEmpty ? 0 : ns.length)
-        textView.setSelectedRange(NSRange(location: at, length: 0))
+        if keepCaret {
+            let start = DeskPage.carry(selection.location, from: before, to: text)
+            let end = DeskPage.carry(NSMaxRange(selection), from: before, to: text)
+            textView.setSelectedRange(NSRange(location: start, length: max(0, end - start)))
+        } else {
+            textView.setSelectedRange(NSRange(location: page.title.isEmpty ? 0 : doc.length, length: 0))
+        }
         recenter()
         checkStyle(now: true)
         render()
         loadPictures()
     }
 
-    /// News from Notion (or the phone) reaches the open window once the pen has rested and everything
-    /// typed has been written.
-    private func adoptIfResting() {
-        guard let id = essayId, !dirty, Date().timeIntervalSince(model.lastEdit) > AppModel.restBeforeRefresh else { return }
-        Task {
-            let stored = await model.store.blocks(id)
-            let title = await model.store.essay(id)?.title ?? ""
-            let mine = slotsAsBlocks()
-            // Where a block lives in Notion (its id, a freshly signed URL) is not news for the writer.
-            func same(_ a: [Block], _ b: [Block]) -> Bool {
-                a.count == b.count && zip(a, b).allSatisfy { $0.id == $1.id && $0.sameContent($1) }
+    /// News from Notion, the phone or another window reaches the open desk once the pen has rested and
+    /// everything typed has been written. While it can't, it is asked again a little later.
+    func adoptIfResting() {
+        guard let id = essayId, opening == nil else { return }
+        adoptTimer?.invalidate()
+        adoptTimer = nil
+        if unwritten || composing || Date().timeIntervalSince(lastEdit) < AppModel.restBeforeRefresh {
+            adoptTimer = Timer.scheduledTimer(withTimeInterval: AppModel.restBeforeRefresh, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.adoptIfResting() }
             }
-            guard id == essayId, !dirty, !same(stored, mine) || title != writtenTitle else { return }
-            await load(caret: textView.selectedRange().location)
+            return
         }
-    }
-
-    private func slotsAsBlocks() -> [Block] {
-        var out: [Block] = []
-        for k in runs.indices {
-            out += runs[k]
-            if k < shown.count { out.append(shown[k]) }
+        let seen = edits
+        Task {
+            await model.settle()
+            guard let stored = await model.store.page(id), !page.shows(title: stored.title, blocks: stored.blocks) else { return }
+            let spans = await model.store.origins(id)
+            // A key pressed while the store answered: the next time, then.
+            guard id == essayId, opening == nil, edits == seen, !unwritten, !composing else { return }
+            show(DeskPage(title: stored.title, blocks: stored.blocks), spans, keepCaret: true)
         }
-        return out
     }
 
     // ---- driving the desk (the screenshot run) ----
@@ -272,87 +258,69 @@ final class DeskController: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
 
     // ---- writing ----
 
-    /// The text split back into the title and each slot's Markdown (UTF-16 offsets of each slot's start).
-    private func split() -> (title: String, slots: [(text: String, start: Int)]) {
-        let units = Array(textView.string.utf16)
-        var end = 0
-        while end < units.count, units[end] != 0x0A { end += 1 }
-        let title = String(decoding: units[0..<end], as: UTF16.self).trimmingCharacters(in: .whitespaces)
-        var slots: [(String, Int)] = []
-        var start = end
-        var i = end
-        func close(_ upTo: Int) {
-            var a = start
-            var b = upTo
-            while a < b, units[a] == 0x0A { a += 1 }
-            while b > a, units[b - 1] == 0x0A { b -= 1 }
-            slots.append((String(decoding: units[a..<b], as: UTF16.self), a))
-        }
-        while i < units.count {
-            if units[i] == Self.attachmentChar {
-                close(i)
-                start = i + 1
-            }
-            i += 1
-        }
-        close(units.count)
-        return (title, slots)
+    @objc private func leaving() { writeNow() }
+
+    @objc private func closing(_ note: Notification) {
+        if note.object as? NSWindow === textView.window { writeNow(finishing: true) }
     }
 
-    func writeNow() {
+    /// Hands what was typed to the store. Letters an input method is still composing are left out until
+    /// they are words; [finishing] (quitting, another essay) takes them as they stand.
+    func writeNow(finishing: Bool = false) {
         writeTimer?.invalidate()
         writeTimer = nil
-        guard dirty, let id = essayId else { return }
-        dirty = false
-        let (title, slots) = split()
-        guard slots.count == runs.count else {
-            // Should not happen (attachments can't be typed over); keep the text, reload from the store.
-            Task { await load(caret: textView.selectedRange().location) }
-            return
+        if finishing && composing {
+            textView.inputContext?.discardMarkedText()
+            textView.unmarkText()
+            unwritten = true
         }
-        var gone = Set<String>()
-        for k in slots.indices where slots[k].text != writtenRuns[k] {
-            let (blocks, removed) = DeskText.update(runs[k], slots[k].text, newId: { UUID().uuidString.lowercased() })
-            runs[k] = blocks
-            writtenRuns[k] = slots[k].text
-            gone.formUnion(removed)
+        guard unwritten, let id = essayId else { return }
+        var text = textView.string
+        var marks = origins
+        if composing {
+            let marked = textView.markedRange()
+            text = (text as NSString).replacingCharacters(in: marked, with: "")
+            if NSMaxRange(marked) <= marks.count { marks.removeSubrange(marked.location..<NSMaxRange(marked)) }
+            waitToWrite()
+        } else {
+            unwritten = false
         }
-        writtenTitle = title
-        // Marks follow the blocks: each block's words keep the origins of the characters they came from.
-        var marks: [String: [OriginSpan]] = [:]
-        for k in slots.indices {
-            let lines = DeskText.parse(slots[k].text)
-            for (line, block) in zip(lines, runs[k]) {
-                marks[block.id] = DeskOrigins.spans(origins, slots[k].start + line.textStart, line.text.utf16.count)
-            }
+        unwrittenSince = Date()
+        // Can't be nil: a card can't be typed over, pasted or deleted. Were it so, the words stay on the page.
+        guard let write = page.take(text, origins: marks) else { return assertionFailure("the page lost a card") }
+        model.wrote(id, write)
+    }
+
+    private func waitToWrite() {
+        writeTimer?.invalidate()
+        writeTimer = Timer.scheduledTimer(withTimeInterval: Self.writeAfter, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.writeNow() }
         }
-        let blocks = slotsAsBlocks()
-        Task { await model.wrote(id, title: title, blocks: blocks, gone: gone, origins: marks) }
     }
 
     // ---- NSTextViewDelegate ----
 
-    func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
-        // A shown block can't be typed over or deleted from the desk; it is changed in Notion or on the phone.
+    /// A shown block can't be typed over or deleted from the desk; it is changed in Notion or on the phone.
+    /// The form for several ranges, so that a column selection or replacing in many places is covered too.
+    func textView(_ textView: NSTextView, shouldChangeTextInRanges ranges: [NSValue], replacementStrings: [String]?) -> Bool {
         let ns = textView.string as NSString
-        if range.length > 0 {
-            for i in range.location..<min(range.location + range.length, ns.length) where ns.character(at: i) == Self.attachmentChar {
+        for range in ranges.map(\.rangeValue) where range.length > 0 {
+            for i in range.location..<min(NSMaxRange(range), ns.length) where ns.character(at: i) == Self.attachmentChar {
                 NSSound.beep()
                 return false
             }
         }
-        if let r = replacementString, r.utf16.contains(Self.attachmentChar) { return false }
-        return true
+        return replacementStrings?.contains { $0.utf16.contains(Self.attachmentChar) } != true
     }
 
     func textDidChange(_ notification: Notification) {
         guard !loading else { return }
-        dirty = true
-        model.lastEdit = Date()
-        writeTimer?.invalidate()
-        writeTimer = Timer.scheduledTimer(withTimeInterval: Self.writeAfter, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.writeNow() }
-        }
+        let now = Date()
+        if !unwritten { unwrittenSince = now }
+        unwritten = true
+        lastEdit = now
+        model.lastEdit = now
+        if !composing, now.timeIntervalSince(unwrittenSince) > Self.writeAtLeastEvery { writeNow() } else { waitToWrite() }
         checkStyle(now: false)
     }
 
@@ -368,6 +336,7 @@ final class DeskController: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
         guard editedMask.contains(.editedCharacters) else { return }
         MainActor.assumeIsolated {
             guard !loading else { return }
+            edits += 1
             // 来源: the inserted characters are pasted or typed; what they replaced goes.
             let oldLength = editedRange.length - delta
             let from = min(editedRange.location, origins.count)
@@ -536,6 +505,8 @@ final class DeskController: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
     private func repaint() {
         repaintQueued = false
         guard let storage = textView.textStorage, storage.length > 0 else { return }
+        // Not in the middle of a composition; the words coming in ask for the next one.
+        if composing { lastLook = nil; return }
         let selection = textView.selectedRanges
         let was = loading
         loading = true
@@ -593,7 +564,7 @@ final class DeskController: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
     /// leaves the card).
     private func loadPictures() {
         guard let id = essayId else { return }
-        for block in shown where block.type == "image" {
+        for block in page.shown where block.type == "image" {
             guard let s = block.url, let url = URL(string: s) else { continue }
             Task { [weak self] in
                 guard let answer = try? await URLSession.shared.data(from: url), let image = NSImage(data: answer.0) else { return }
@@ -604,7 +575,7 @@ final class DeskController: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
     }
 
     private func place(_ image: NSImage, for block: Block) {
-        guard let k = shown.firstIndex(where: { $0.id == block.id }), let storage = textView.textStorage else { return }
+        guard let k = page.shown.firstIndex(where: { $0.id == block.id }), let storage = textView.textStorage else { return }
         let ns = storage.string as NSString
         var seen = -1
         for i in 0..<ns.length where ns.character(at: i) == Self.attachmentChar {

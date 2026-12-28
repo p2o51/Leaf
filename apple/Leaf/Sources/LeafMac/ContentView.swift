@@ -69,6 +69,7 @@ struct SyncLine: View {
 
     var body: some View {
         Group {
+            if let problem = model.problem { Text(problem).foregroundStyle(.orange) }
             switch model.status {
             case .running: Text("同步中…")
             case .waiting(let m): Text(m)

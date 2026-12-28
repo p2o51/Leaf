@@ -60,6 +60,6 @@ struct DeskHost: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: NSScrollView, coordinator: Coordinator) {
-        coordinator.controller?.writeNow()
+        coordinator.controller?.writeNow(finishing: true)
     }
 }

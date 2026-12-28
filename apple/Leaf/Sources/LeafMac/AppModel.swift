@@ -41,6 +41,36 @@ final class DeskSettings: ObservableObject {
     }
 }
 
+/// Where this run of Leaf keeps things: the real library and login, or a separate set.
+struct LeafHome {
+    var dir: URL
+    var vault: CredentialVault
+    var defaults: UserDefaults
+
+    /// `--data <folder>` runs on that folder, `--shots` alone on a throwaway one; either way the login is
+    /// only kept in memory and the settings are their own, so the real ones are never read or written.
+    @MainActor
+    static func fromArguments() -> LeafHome {
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--data"), i + 1 < args.count {
+            return separate(URL(fileURLWithPath: (args[i + 1] as NSString).expandingTildeInPath, isDirectory: true))
+        }
+        if Shots.dir != nil { return separate(FileManager.default.temporaryDirectory.appendingPathComponent("leaf-shots-\(UUID().uuidString)")) }
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return LeafHome(dir: support.appendingPathComponent("Leaf", isDirectory: true), vault: Keychain(), defaults: .standard)
+    }
+
+    static func separate(_ dir: URL) -> LeafHome {
+        let suite = "dev.chenwuyi.leaf.shots"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        defaults.removePersistentDomain(forName: suite)
+        return LeafHome(dir: dir, vault: MemoryVault(), defaults: defaults)
+    }
+}
+
+/// The Keychain would not keep the new login; nothing else has changed.
+struct CredentialNotSaved: Error {}
+
 /// The app's state: the local library (always), and Notion when connected. Local first: everything the
 /// person sees comes from [Store]; sync runs beside it and never blocks typing.
 @MainActor
@@ -51,45 +81,67 @@ final class AppModel: ObservableObject {
     /// Pushing waits for the pen to rest this long after a write.
     nonisolated static let pushAfter: TimeInterval = 1.5
     static let restBeforeRefresh: TimeInterval = 1.5
+    /// An essay whose body isn't here yet opens without it after this long, so a slow network never keeps
+    /// the desk shut; the body joins what was written meanwhile when it comes.
+    static let bodyPatience: TimeInterval = 4
+
+    /// For the app delegate, which AppKit makes.
+    static weak var shared: AppModel?
 
     let store: Store
     let sync: SyncEngine
-    let notion = LeafNotion()
+    let notion: LeafNotion
+    let credentials: StoredCredentials
     let desk: DeskSettings
-    let credentials = StoredCredentials(vault: Keychain())
+    /// Nil when another Leaf already has the library open.
+    let lock: LibraryLock?
 
     @Published private(set) var essays: [EssayMeta] = []
     @Published private(set) var scribbles: [Scribble] = []
     @Published private(set) var connection: Connection?
     @Published private(set) var status: SyncStatus = .idle
+    /// Trouble with the files on this Mac.
+    @Published private(set) var problem: String?
     @Published var shelf: Shelf = .all
-    @Published var selected: String?
+    @Published var selected: String? {
+        didSet { if let old = oldValue, old != selected { left(old) } }
+    }
     @Published var search = ""
     /// Bumps whenever the store changes, so an open desk can look for news from Notion.
     @Published private(set) var revision = 0
 
-    /// The desk currently open, so menu commands (⌘S) reach it.
+    /// The desk opened last, for the screenshot run.
     weak var openDesk: DeskController?
+    /// Every desk there is: each window has its own.
+    let desks = NSHashTable<DeskController>.weakObjects()
     var lastEdit = Date.distantPast
 
     private var pushTask: Task<Void, Never>?
+    private var writes: Task<Void, Never>?
+    private var retryAfter: TimeInterval = 15
     private var timers: [Timer] = []
 
-    init() {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Leaf", isDirectory: true)
-        if Shots.dir != nil {
-            // The screenshot run uses a throwaway library and settings, never the real ones.
-            let temp = FileManager.default.temporaryDirectory.appendingPathComponent("leaf-shots-\(UUID().uuidString)")
-            store = Store(dir: temp)
-            let suite = UserDefaults(suiteName: "dev.chenwuyi.leaf.shots") ?? .standard
-            suite.removePersistentDomain(forName: "dev.chenwuyi.leaf.shots")
-            desk = DeskSettings(defaults: suite)
-        } else {
-            store = Store(dir: support)
-            desk = DeskSettings()
-        }
+    init(home given: LeafHome? = nil, notion: LeafNotion = LeafNotion()) {
+        let home = given ?? .fromArguments()
+        self.notion = notion
+        lock = LibraryLock(dir: home.dir)
+        store = Store(dir: home.dir)
+        desk = DeskSettings(defaults: home.defaults)
+        credentials = StoredCredentials(vault: home.vault)
         sync = SyncEngine(store: store, notion: notion, credentials: credentials)
+        Self.shared = self
+        guard lock != nil else {
+            // Without the library to itself this Leaf only says so and quits.
+            DispatchQueue.main.async {
+                NSLog("another Leaf has %@", home.dir.path)
+                let alert = NSAlert()
+                alert.messageText = "Leaf 已经开着了"
+                alert.informativeText = "另一个 Leaf 正在用同一份随笔。两个一起写会互相盖掉，所以这一个先退出。"
+                alert.runModal()
+                NSApp.terminate(nil)
+            }
+            return
+        }
         Task {
             await store.observe { [weak self] in Task { @MainActor in await self?.reload() } }
             await sync.observe { [weak self] s in Task { @MainActor in self?.status = s } }
@@ -116,7 +168,18 @@ final class AppModel: ObservableObject {
         essays = list.sorted { a, b in a.pinned != b.pinned ? a.pinned : a.editedAt > b.editedAt }
         scribbles = await store.scribbles
         connection = await store.connection
+        problem = await store.problem
         revision += 1
+        await closeIfGone()
+    }
+
+    /// The open essay was deleted in Notion: its desk closes, unless something is being written in it (the
+    /// write then keeps the essay).
+    private func closeIfGone() async {
+        guard let id = selected, await store.essay(id) == nil else { return }
+        await settle()
+        guard await store.essay(id) == nil, selected == id, !desks.allObjects.contains(where: { $0.essayId == id && $0.unwritten }) else { return }
+        selected = nil
     }
 
     var tags: [String] {
@@ -149,16 +212,55 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Makes sure the essay's body is here, for a desk about to show it.
     func open(_ essayId: String) async {
-        await sync.loadBody(essayId)
+        await settle()
+        guard let page = await store.page(essayId) else { return }
+        if page.bodyLoaded { return }
+        let fetch = Task { await sync.loadBody(essayId) }
+        // A body Leaf has, only maybe not the newest: show it now, the desk takes the news in.
+        if !page.blocks.isEmpty { return }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            var waiting = true
+            func go() { if waiting { waiting = false; done.resume() } }
+            Task { await fetch.value; go() }
+            Task { try? await Task.sleep(nanoseconds: UInt64(Self.bodyPatience * 1_000_000_000)); go() }
+        }
     }
 
-    /// The desk wrote: blocks to the store (and its outbox) now, Notion once the pen rests.
-    func wrote(_ essayId: String, title: String, blocks: [Block], gone: Set<String>, origins: [String: [OriginSpan]]) async {
-        await store.updateEssay(essayId, title: title, blocks: blocks)
-        if !gone.isEmpty { await store.removeBlocks(essayId, gone) }
-        await store.saveOrigins(essayId, origins)
-        schedulePush()
+    /// The desk wrote: blocks to the store (and its outbox) now, Notion once the pen rests. One after the
+    /// other, so an older copy never lands on a newer one.
+    func wrote(_ essayId: String, _ write: DeskWrite) {
+        let before = writes
+        writes = Task {
+            await before?.value
+            await store.updateEssay(essayId, title: write.title, blocks: write.blocks, base: write.base, gone: write.gone)
+            await store.saveOrigins(essayId, write.origins)
+            schedulePush()
+        }
+    }
+
+    /// Waits until everything the desks handed over is in the store.
+    func settle() async {
+        while let last = writes {
+            await last.value
+            if writes == last { writes = nil }
+        }
+    }
+
+    /// Everything typed so far, in every window, on this Mac's disk: before quitting, connecting, leaving.
+    func flush() async {
+        desks.allObjects.forEach { $0.writeNow(finishing: true) }
+        await settle()
+    }
+
+    /// An essay was left: a new one nobody wrote in goes.
+    private func left(_ essayId: String) {
+        for desk in desks.allObjects where desk.essayId == essayId { desk.writeNow(finishing: true) }
+        Task {
+            await settle()
+            if selected != essayId { await store.discardIfUntouched(essayId) }
+        }
     }
 
     func schedulePush(after delay: TimeInterval = AppModel.pushAfter) {
@@ -166,19 +268,27 @@ final class AppModel: ObservableObject {
         pushTask = Task {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             if Task.isCancelled { return }
-            await sync.run(pull: false)
+            let result = await sync.run(pull: false)
+            if !Task.isCancelled { retry(result) }
         }
     }
 
-    /// ⌘S: write what the desk holds now and send it.
+    /// Offline or throttled: what waits is tried again soon, then ever less often.
+    private func retry(_ result: RunResult) {
+        guard result == .retryLater else { retryAfter = 15; return }
+        schedulePush(after: retryAfter)
+        retryAfter = min(retryAfter * 2, Self.backgroundEvery)
+    }
+
+    /// ⌘S: write what the desks hold now and send it.
     func saveNow() {
-        openDesk?.writeNow()
+        desks.allObjects.forEach { $0.writeNow() }
         schedulePush(after: 0.2)
     }
 
     func runSync() async {
         guard connection != nil else { return }
-        await sync.run()
+        retry(await sync.run())
     }
 
     /// 资源集中在当前这篇: only the open essay is fetched again, and only while this window is in front
@@ -191,8 +301,7 @@ final class AppModel: ObservableObject {
 
     func setColor(_ essayId: String, _ color: NotionColor) {
         Task {
-            guard let meta = await store.essay(essayId) else { return }
-            await store.updateEssay(essayId, title: meta.title, color: color)
+            await store.updateEssay(essayId, color: color)
             schedulePush()
         }
     }
@@ -200,7 +309,7 @@ final class AppModel: ObservableObject {
     func togglePinned(_ essayId: String) {
         Task {
             guard let meta = await store.essay(essayId) else { return }
-            await store.updateEssay(essayId, title: meta.title, pinned: !meta.pinned)
+            await store.updateEssay(essayId, pinned: !meta.pinned)
             schedulePush()
         }
     }
@@ -224,19 +333,48 @@ final class AppModel: ObservableObject {
 
     // ---- connecting ----
 
-    func connect(credential: NotionCredential, workspace: String, picked: DataSourceInfo) async throws {
-        let c = try await SyncEngine.connection(notion, token: credential.accessToken, workspace: workspace, picked: picked, current: connection)
-        guard await credentials.replace(with: credential) else { throw NotionFailure.unauthorized }
-        selected = nil
-        await store.connect(c)
-        await runSync()
+    /// Connects, signs in again (everything here stays, and what waits is sent) or moves to another
+    /// database. Returns 0 when done, or how many unsent changes need the person's word first, with nothing
+    /// changed.
+    func connect(credential: NotionCredential, workspace: String, picked: DataSourceInfo, unsent: Unsent? = nil) async throws -> Int {
+        let current = await store.connection
+        let moving = current != nil && current?.dataSourceId != picked.id
+        if moving && unsent == nil {
+            await flush()
+            let count = await store.unsentCount()
+            if count > 0 { return count }
+        }
+        let c = try await SyncEngine.connection(notion, token: credential.accessToken, workspace: workspace, picked: picked, current: current)
+        await flush()
+        if moving { selected = nil }
+        // The login first: it is the one step that can fail, and then nothing has changed.
+        let before = await credentials.current()
+        let (store, credentials) = (store, credentials)
+        let change: @Sendable () async throws -> Int = {
+            guard await credentials.replace(with: credential) else { throw CredentialNotSaved() }
+            let asked = await store.connect(c, unsent: unsent)
+            if asked > 0, let before { _ = await credentials.replace(with: before) }
+            return asked
+        }
+        let asked = try await moving ? sync.alone(change) : change()
+        if asked > 0 { return asked }
+        await reload()
+        Task { await runSync() }
+        return 0
     }
 
-    func disconnect() {
-        Task {
-            guard await store.disconnect() == 0 else { return }
-            await credentials.clear()
-            selected = nil
+    /// Forgets the login and every local copy, unless more than [confirmed] unsent changes would go with
+    /// them: then it returns how many there are and does nothing.
+    func disconnect(confirmed: Int = 0) async -> Int {
+        await flush()
+        let count = await store.unsentCount()
+        if count > confirmed { return count }
+        selected = nil
+        let (store, credentials) = (store, credentials)
+        return await sync.alone {
+            let asked = await store.disconnect(confirmed: confirmed)
+            if asked == 0 { await credentials.clear() }
+            return asked
         }
     }
 }
