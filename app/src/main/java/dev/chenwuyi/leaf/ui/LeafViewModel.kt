@@ -11,7 +11,10 @@ import dev.chenwuyi.leaf.data.Picture
 import dev.chenwuyi.leaf.data.Scribble
 import dev.chenwuyi.leaf.data.TagRules
 import dev.chenwuyi.leaf.data.WallSort
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -21,6 +24,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -34,6 +39,9 @@ data class WallState(
     val selected: Set<String> = emptySet(),
 )
 
+/** A block out of sight during its undo window: [after] is the block it sat behind (null when first), [index] its place then. */
+private data class HiddenBlock(val block: EssayBlock, val after: String?, val index: Int)
+
 @OptIn(DelicateCoroutinesApi::class)
 class LeafViewModel(private val repository: LeafRepository, seed: suspend () -> Unit = {}) : ViewModel() {
     val scribbles: StateFlow<List<Scribble>> = repository.scribbles.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -41,8 +49,23 @@ class LeafViewModel(private val repository: LeafRepository, seed: suspend () -> 
     private val deletingState = MutableStateFlow<Set<String>>(emptySet())
     private val deleteJobs = mutableMapOf<String, Job>()
 
-    val essays: StateFlow<List<Essay>> = combine(repository.essays, deletingState) { all, gone -> if (gone.isEmpty()) all else all.filterNot { it.id in gone } }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    /** Photos taken out of an essay but still inside their undo window, by essay id, in the order they went. */
+    private val hiddenState = MutableStateFlow<Map<String, List<HiddenBlock>>>(emptyMap())
+    private val hideJobs = mutableMapOf<String, Job>()
+
+    /** The essays as stored, photos in their undo window included: block moves are counted against these. */
+    private val storedEssays: StateFlow<List<Essay>> = repository.essays.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val essays: StateFlow<List<Essay>> = combine(storedEssays, deletingState, hiddenState) { all, gone, hidden ->
+        if (gone.isEmpty() && hidden.isEmpty()) {
+            all
+        } else {
+            all.filterNot { it.id in gone }.map { e ->
+                val ids = hidden[e.id].orEmpty().map { it.block.id }.toSet()
+                if (ids.isEmpty()) e else e.copy(blocks = e.blocks.filterNot { it.id in ids })
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val filterState = MutableStateFlow<HomeFilter>(HomeFilter.All)
     /** The drawer's pick. Home, the strip and the wall all show only what matches it. */
@@ -57,11 +80,13 @@ class LeafViewModel(private val repository: LeafRepository, seed: suspend () -> 
     val tags: StateFlow<List<String>> = combine(scribbles, essays, TagRules::all).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val colorsInUse: StateFlow<List<NotionColor>> = combine(scribbles, essays, TagRules::colorsInUse).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    private val queryState = MutableStateFlow("")
-    val query: StateFlow<String> = queryState.asStateFlow()
-
     private val openEssayState = MutableStateFlow<String?>(null)
     val openEssayId: StateFlow<String?> = openEssayState.asStateFlow()
+
+    /** The open essay has changes Notion does not have yet, so its page must not claim to be synced. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val openEssayUnsent: StateFlow<Boolean> = openEssayState.flatMapLatest { id -> if (id == null) flowOf(false) else repository.unsent(id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** Null while the wall is closed. */
     private val wallState = MutableStateFlow<WallState?>(null)
@@ -78,8 +103,6 @@ class LeafViewModel(private val repository: LeafRepository, seed: suspend () -> 
             }
         }
     }
-
-    fun setQuery(q: String) = queryState.update { q }
 
     fun setFilter(filter: HomeFilter) = filterState.update { filter }
 
@@ -150,7 +173,20 @@ class LeafViewModel(private val repository: LeafRepository, seed: suspend () -> 
     }
 
     fun updateEssay(essay: Essay) {
-        viewModelScope.launch { repository.updateEssay(essay) }
+        // The editor's draft no longer has a photo in its undo window; it goes back in before the write, so
+        // an edit made meanwhile neither deletes it nor shifts the positions of the blocks around it.
+        val full = withHidden(essay)
+        typed[full.id] = full
+        viewModelScope.launch { repository.updateEssay(full) { typed[full.id] === full } }
+    }
+
+    /** The editor's newest copy of each essay; the ones before it need no writing any more. */
+    private val typed = ConcurrentHashMap<String, Essay>()
+
+    /** The editor has gone from the screen: an essay nothing was put in goes with it. */
+    fun leftEssay(id: String) {
+        // Posted rather than run here: the 写作台 writes its last words as it goes, and those come first.
+        viewModelScope.launch(Dispatchers.Main) { if (openEssayState.value != id) repository.discardIfUntouched(id) }
     }
 
     fun removeBlock(essayId: String, blockId: String) {
@@ -158,16 +194,76 @@ class LeafViewModel(private val repository: LeafRepository, seed: suspend () -> 
     }
 
     fun moveBlock(essayId: String, blockId: String, toIndex: Int) {
-        viewModelScope.launch { repository.moveBlock(essayId, blockId, toIndex) }
+        // [toIndex] counts the blocks the editor shows; the stored essay still holds any photo in its undo
+        // window, so the index is translated to the stored list: the block goes in front of the shown block
+        // it lands before, and a hidden photo stays where it was.
+        val hiddenIds = hiddenState.value[essayId].orEmpty().map { it.block.id }.toSet()
+        val stored = storedEssays.value.firstOrNull { it.id == essayId }?.blocks
+        val target = if (hiddenIds.isEmpty() || stored == null) {
+            toIndex
+        } else {
+            val rest = stored.filterNot { it.id == blockId }
+            rest.filterNot { it.id in hiddenIds }.getOrNull(toIndex)?.let { before -> rest.indexOfFirst { it.id == before.id } } ?: rest.size
+        }
+        viewModelScope.launch { repository.moveBlock(essayId, blockId, target) }
+    }
+
+    /**
+     * Takes a photo out of the essay at once and out of Room and Notion only after [undoMillis], unless
+     * [undoRemovePhoto] comes first; the same window as an essay's delete, so 撤销 costs nothing in Notion.
+     */
+    fun removePhoto(essayId: String, blockId: String, undoMillis: Long = UndoWindowMillis) {
+        val blocks = essays.value.firstOrNull { it.id == essayId }?.blocks ?: return
+        val at = blocks.indexOfFirst { it.id == blockId }
+        if (at < 0) return
+        val hidden = HiddenBlock(blocks[at], after = blocks.getOrNull(at - 1)?.id, index = at)
+        hiddenState.update { it + (essayId to (it[essayId].orEmpty() + hidden)) }
+        hideJobs.remove(blockId)?.cancel()
+        hideJobs[blockId] = viewModelScope.launch {
+            delay(undoMillis)
+            repository.removeBlocks(essayId, setOf(blockId))
+            hideJobs.remove(blockId)
+            // Only once Room has dropped it, so the photo never flashes back in between.
+            unhide(essayId, blockId)
+        }
+    }
+
+    fun undoRemovePhoto(essayId: String, blockId: String) {
+        hideJobs.remove(blockId)?.cancel()
+        unhide(essayId, blockId)
+    }
+
+    private fun unhide(essayId: String, blockId: String) = hiddenState.update { all ->
+        val left = all[essayId].orEmpty().filterNot { it.block.id == blockId }
+        if (left.isEmpty()) all - essayId else all + (essayId to left)
+    }
+
+    /**
+     * [essay] with its hidden photos put back where they sat. The last one hidden goes back first: a photo
+     * hidden earlier is then already in place for a later one that sat right behind it.
+     */
+    private fun withHidden(essay: Essay): Essay {
+        val hidden = hiddenState.value[essay.id] ?: return essay
+        var blocks = essay.blocks
+        hidden.asReversed().forEach { h ->
+            if (blocks.any { it.id == h.block.id }) return@forEach
+            val at = if (h.after == null) 0 else blocks.indexOfFirst { it.id == h.after }.let { if (it >= 0) it + 1 else h.index.coerceAtMost(blocks.size) }
+            blocks = blocks.take(at) + h.block + blocks.drop(at)
+        }
+        return essay.copy(blocks = blocks)
     }
 
     fun setCover(essayId: String, cover: Picture?) {
         viewModelScope.launch { repository.setCover(essayId, cover) }
     }
 
-    fun setPinned(essay: Essay, pinned: Boolean) = updateEssay(essay.copy(pinned = pinned))
+    fun setPinned(essay: Essay, pinned: Boolean) = change(essay.copy(pinned = pinned))
 
-    fun recolorEssay(essay: Essay, color: NotionColor) = updateEssay(essay.copy(color = color))
+    fun recolorEssay(essay: Essay, color: NotionColor) = change(essay.copy(color = color))
+
+    private fun change(essay: Essay) {
+        viewModelScope.launch { repository.updateEssay(withHidden(essay)) }
+    }
 
     /**
      * Takes the essay off the list at once and deletes it for good after [undoMillis], unless
@@ -196,6 +292,12 @@ class LeafViewModel(private val repository: LeafRepository, seed: suspend () -> 
         if (pending.isNotEmpty()) {
             deleteJobs.values.forEach { it.cancel() }
             GlobalScope.launch(NonCancellable) { pending.forEach { repository.deleteEssay(it) } }
+        }
+        // The same for photos still in their undo window.
+        val photos = hiddenState.value
+        if (photos.isNotEmpty()) {
+            hideJobs.values.forEach { it.cancel() }
+            GlobalScope.launch(NonCancellable) { photos.forEach { (essayId, hidden) -> repository.removeBlocks(essayId, hidden.map { it.block.id }.toSet()) } }
         }
     }
 

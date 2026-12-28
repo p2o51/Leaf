@@ -28,22 +28,23 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,20 +55,26 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chenwuyi.leaf.data.HomeFilter
 import dev.chenwuyi.leaf.data.PaneLayout
-import dev.chenwuyi.leaf.data.local.GallerySaver
 import dev.chenwuyi.leaf.data.Picture
+import dev.chenwuyi.leaf.data.local.GallerySaver
 import dev.chenwuyi.leaf.data.paneLayout
+import dev.chenwuyi.leaf.data.settings.VoiceHint
+import dev.chenwuyi.leaf.data.sync.ConnectPhase
+import dev.chenwuyi.leaf.data.sync.SyncStatus
+import dev.chenwuyi.leaf.data.voice.VoiceRecognizers
 import dev.chenwuyi.leaf.ui.capture.Capture
+import dev.chenwuyi.leaf.ui.capture.CaptureSaver
 import dev.chenwuyi.leaf.ui.capture.CaptureSheet
 import dev.chenwuyi.leaf.ui.capture.VoiceSession
 import dev.chenwuyi.leaf.ui.capture.canRecord
-import dev.chenwuyi.leaf.data.voice.VoiceRecognizers
 import dev.chenwuyi.leaf.ui.component.BackPreview
+import dev.chenwuyi.leaf.ui.component.DesktopCommand
+import dev.chenwuyi.leaf.ui.component.DesktopCommands
 import dev.chenwuyi.leaf.ui.component.LocalSharedTransitionScope
+import dev.chenwuyi.leaf.ui.component.LocalWallVisibilityScope
 import dev.chenwuyi.leaf.ui.component.PagePredictiveBack
 import dev.chenwuyi.leaf.ui.component.backPose
 import dev.chenwuyi.leaf.ui.component.rememberBackPreview
-import dev.chenwuyi.leaf.ui.component.LocalWallVisibilityScope
 import dev.chenwuyi.leaf.ui.essay.EditorSync
 import dev.chenwuyi.leaf.ui.essay.EssayEditor
 import dev.chenwuyi.leaf.ui.home.AddKind
@@ -75,12 +82,10 @@ import dev.chenwuyi.leaf.ui.home.AddMenu
 import dev.chenwuyi.leaf.ui.home.EssayActions
 import dev.chenwuyi.leaf.ui.home.HomeDrawer
 import dev.chenwuyi.leaf.ui.home.HomePane
-import dev.chenwuyi.leaf.ui.theme.LeafMotion
 import dev.chenwuyi.leaf.ui.settings.ConnectStep
 import dev.chenwuyi.leaf.ui.settings.SettingsScreen
-import dev.chenwuyi.leaf.data.sync.ConnectPhase
-import dev.chenwuyi.leaf.data.sync.SyncStatus
 import dev.chenwuyi.leaf.ui.settings.SettingsViewModel
+import dev.chenwuyi.leaf.ui.theme.LeafMotion
 import dev.chenwuyi.leaf.ui.wall.WallActions
 import dev.chenwuyi.leaf.ui.wall.WallScreen
 import kotlinx.coroutines.delay
@@ -88,10 +93,11 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel) {
+fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopCommands? = null) {
     val allScribbles by vm.scribbles.collectAsStateWithLifecycle()
     val allEssays by vm.essays.collectAsStateWithLifecycle()
     val openId by vm.openEssayId.collectAsStateWithLifecycle()
+    val unsent by vm.openEssayUnsent.collectAsStateWithLifecycle()
     val wall by vm.wall.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
     val shownScribbles by vm.visibleScribbles.collectAsStateWithLifecycle()
@@ -144,17 +150,40 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel) {
         }
     }
     val voice = remember { VoiceSession(VoiceRecognizers.forScribbles(context), scope) }
+    val voiceHint = remember { VoiceHint(context) }
+    // Whether this voice sheet carries VoiceHint's line; only a sheet opened from the menu can.
+    var hintShown by rememberSaveable { mutableStateOf(false) }
     // Closing the sheet, or switching it to text or a photo, drops a take still recording.
-    LaunchedEffect(capture) { if (capture != Capture.Voice) voice.cancel() }
+    LaunchedEffect(capture) {
+        if (capture != Capture.Voice) {
+            voice.cancel()
+            hintShown = false
+        }
+    }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) capture = Capture.Photo(Picture.Local(uri.toString()))
     }
     val onAdd: (AddKind) -> Unit = { kind ->
         when (kind) {
             AddKind.Photo -> pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            AddKind.Voice -> capture = Capture.Voice
+            AddKind.Voice -> {
+                hintShown = voiceHint.pickedFromMenu()
+                capture = Capture.Voice
+            }
             AddKind.Text -> capture = Capture.Text()
             AddKind.Essay -> vm.newEssay()
+        }
+    }
+
+    // Keyboard shortcuts from the activity (Googlebook, a tablet keyboard). Esc is not here; it is back.
+    LaunchedEffect(desktop) {
+        desktop?.commands?.collect { command ->
+            when (command) {
+                DesktopCommand.NewEssay -> vm.newEssay()
+                DesktopCommand.NewScribble -> if (capture == null) capture = Capture.Text()
+                DesktopCommand.Settings -> settingsOpen = true
+                DesktopCommand.CloseEssay -> vm.closeEssay()
+            }
         }
     }
 
@@ -257,6 +286,13 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel) {
                                                 vm.openWall(null, emptySet())
                                             }
                                         },
+                                        onOpenSettings = {
+                                            // Same order as the wall: the drawer closes first, then the page comes in.
+                                            scope.launch {
+                                                drawer.close()
+                                                settingsOpen = true
+                                            }
+                                        },
                                     )
                                 },
                             ) {
@@ -271,18 +307,20 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel) {
                                                     if (id != null && shownScribbles.none { it.id == id }) vm.setFilter(HomeFilter.All)
                                                     vm.openWall(id, near)
                                                 },
-                                                vm::openEssay, { settingsOpen = true }, { scope.launch { drawer.open() } },
+                                                vm::openEssay, { scope.launch { drawer.open() } },
                                                 Modifier.fillMaxSize(),
                                                 actions = essayActions,
                                                 loading = loading,
                                             )
                                             // Nothing to add to while Notion is loading: what is written then could land in the samples about to go.
-                                            AnimatedVisibility(!loading, Modifier.fillMaxSize(), enter = fadeIn(LeafMotion.tool()), exit = fadeOut(LeafMotion.tool())) {
+                                            AnimatedVisibility(!loading, Modifier.fillMaxSize(), enter = fadeIn(LeafMotion.effects()), exit = fadeOut(LeafMotion.effects())) {
                                                 AddMenu(
                                                     menuOpen,
                                                     { menuOpen = it },
                                                     onAdd,
                                                     onHoldStart = {
+                                                        voiceHint.heldToTalk()
+                                                        hintShown = false
                                                         capture = Capture.Voice
                                                         // Without the permission the sheet opens and its mic asks first.
                                                         if (context.canRecord()) voice.press()
@@ -296,11 +334,18 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel) {
                                     back = essayBack,
                                     editor = openEssay?.let { e ->
                                         { m ->
+                                            DisposableEffect(e.id) { onDispose { vm.leftEssay(e.id) } }
                                             EssayEditor(
-                                                e, allScribbles, EditorSync(connection != null, syncStatus), vm::closeEssay, vm::updateEssay, { id -> vm.removeBlock(e.id, id) }, m,
+                                                e, allScribbles, EditorSync(connection != null, syncStatus, unsent), vm::closeEssay, vm::updateEssay, { id -> vm.removeBlock(e.id, id) }, m,
                                                 onMoveBlock = { id, to -> vm.moveBlock(e.id, id, to) },
                                                 onCover = { cover -> vm.setCover(e.id, cover) },
                                                 onOpenFile = { file -> vm.openFile(file, openLink) },
+                                                onRemovePhoto = { id ->
+                                                    // Out of sight at once, out of Notion only when the snackbar has gone; 撤销 brings it
+                                                    // back into the page (the editor takes the essay over again).
+                                                    vm.removePhoto(e.id, id)
+                                                    notify("删了照片") { vm.undoRemovePhoto(e.id, id) }
+                                                },
                                                 onSavePhoto = { photo ->
                                                     scope.launch {
                                                         val saved = vm.photoBytes(photo)?.let { GallerySaver.save(context, it) } == true
@@ -321,6 +366,7 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel) {
         CaptureSheet(
             capture,
             voice,
+            hint = if (hintShown && capture !is Capture.Text && capture !is Capture.Photo) VoiceHint.Text else null,
             onDismiss = { capture = null },
             onSave = { text, color, photo ->
                 capture = null
@@ -337,7 +383,9 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel) {
             LaunchedEffect(Unit) { settingsBack.reset() }
             SettingsScreen(settings, onClose = closeSettings, Modifier.backPose(settingsBack))
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 100.dp))
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 100.dp)) {
+            Snackbar(it, shape = MaterialTheme.shapes.medium)
+        }
     }
 }
 
@@ -391,8 +439,10 @@ private fun Panes(
             AnimatedContent(
                 targetState = editor,
                 transitionSpec = {
-                    if (targetState != null) slideInHorizontally(LeafMotion.expressive()) { it } togetherWith fadeOut()
-                    else fadeIn() togetherWith slideOutHorizontally(LeafMotion.tool()) { it }
+                    // The page stays above the list both ways: the list, fading in over a page still sliding
+                    // away, laid its cards across the page's text.
+                    if (targetState != null) (slideInHorizontally(LeafMotion.expressive()) { it } togetherWith fadeOut()).apply { targetContentZIndex = 1f }
+                    else (fadeIn() togetherWith slideOutHorizontally(LeafMotion.tool()) { it }).apply { targetContentZIndex = 0f }
                 },
                 contentKey = { it != null },
                 label = "editor",
@@ -402,27 +452,6 @@ private fun Panes(
         }
     }
 }
-
-// Only a picked local photo is worth keeping across recreation; sample and remote pictures never open a sheet.
-private val CaptureSaver = Saver<Capture?, String>(
-    save = { c ->
-        when (c) {
-            // A shared or selected text arrives as the sheet's starting line; keep it too.
-            is Capture.Text -> "text:" + c.initial
-            Capture.Voice -> "voice"
-            is Capture.Photo -> (c.picture as? Picture.Local)?.let { "photo:" + it.uri } ?: ""
-            null -> ""
-        }
-    },
-    restore = { s ->
-        when {
-            s.startsWith("text:") -> Capture.Text(s.removePrefix("text:"))
-            s == "voice" -> Capture.Voice
-            s.startsWith("photo:") -> Capture.Photo(Picture.Local(s.removePrefix("photo:")))
-            else -> null
-        }
-    },
-)
 
 /** The wall's heading follows the drawer's pick, so a filtered wall says what it is showing. */
 private fun wallTitle(filter: HomeFilter): String = when (filter) {

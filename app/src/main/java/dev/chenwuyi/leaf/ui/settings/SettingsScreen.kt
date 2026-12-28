@@ -5,33 +5,21 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Login
-import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.TextFields
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.LinkOff
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,25 +38,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chenwuyi.leaf.BuildConfig
 import dev.chenwuyi.leaf.CrashLog
+import dev.chenwuyi.leaf.R
 import dev.chenwuyi.leaf.data.notion.NotionCredential
 import dev.chenwuyi.leaf.data.settings.Connection
 import dev.chenwuyi.leaf.data.settings.ReadingFont
 import dev.chenwuyi.leaf.data.settings.ThemeMode
 import dev.chenwuyi.leaf.data.sync.SyncStatus
 import dev.chenwuyi.leaf.data.sync.Unsent
+import dev.chenwuyi.leaf.ui.component.scrollEdgeFade
 import dev.chenwuyi.leaf.ui.theme.GoogleSansFlex
 
 /**
@@ -89,7 +80,7 @@ fun SettingsScreen(vm: SettingsViewModel, onClose: () -> Unit, modifier: Modifie
     // anything that is not a control (the bar's empty middle) fell through to home's search bar below.
     Column(modifier.fillMaxSize().pointerInput(Unit) {}.background(MaterialTheme.colorScheme.surface).statusBarsPadding()) {
         Row(Modifier.padding(horizontal = 8.dp).column(bleed = 8.dp).padding(end = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") }
+            IconButton(onClick = onClose) { Icon(painterResource(R.drawable.ic_sym_back), "返回") }
             Spacer(Modifier.width(4.dp))
             Text(
                 "设置",
@@ -103,7 +94,7 @@ fun SettingsScreen(vm: SettingsViewModel, onClose: () -> Unit, modifier: Modifie
                     .clearAndSetSemantics {},
             )
         }
-        Column(Modifier.fillMaxSize().imePadding().verticalScroll(scroll).navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp)) {
+        Column(Modifier.fillMaxSize().imePadding().scrollEdgeFade(scroll, bottom = 0.dp).verticalScroll(scroll).navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp)) {
             Column(Modifier.column()) {
                 Text("设置", style = MaterialTheme.typography.displaySmall, modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp).semantics { heading() })
                 NotionGroup(vm, connection, status, step)
@@ -136,11 +127,11 @@ private fun NotionGroup(vm: SettingsViewModel, connection: Connection?, status: 
             else -> syncLine(connection, status, unsent)
         }
         SettingsSection("Notion") {
-            SettingsRow(Icons.Rounded.Storage, connection.databaseName, detail = connection.workspace)
+            SettingsRow(R.drawable.ic_sym_dataset, connection.databaseName, detail = connection.workspace)
             // Syncing is no use without a working credential, so signing in again takes its place.
             if (signIn) SignInRows(vm, "重新登录", busy = pick?.busy ?: (step as ConnectStep.Token).busy)
-            else ActionRow(Icons.Rounded.Sync, "立即同步", value = value, onClick = vm::sync)
-            ActionRow(Icons.Rounded.LinkOff, "断开连接", titleColor = MaterialTheme.colorScheme.error, onClick = { vm.disconnect() })
+            else ActionRow(R.drawable.ic_sym_sync, "立即同步", value = value, onClick = vm::sync)
+            ActionRow(R.drawable.ic_sym_link_off, "断开连接", titleColor = MaterialTheme.colorScheme.error, onClick = { vm.disconnect() })
         }
         val failed = (step as? ConnectStep.Token)?.error
         if (failed != null) {
@@ -179,17 +170,17 @@ private fun SignInRows(
 ) {
     if (!useToken) {
         val context = LocalContext.current
-        ActionRow(Icons.AutoMirrored.Rounded.Login, title, value = if (busy) "正在连接…" else null, enabled = !busy) {
+        ActionRow(R.drawable.ic_sym_login, title, value = if (busy) "正在连接…" else null, enabled = !busy) {
             openInBrowser(context, vm.signInUrl())
         }
-        ActionRow(Icons.Rounded.Key, "改用集成密钥", enabled = !busy) { onUseToken(true) }
+        ActionRow(R.drawable.ic_sym_key, "改用集成密钥", enabled = !busy) { onUseToken(true) }
     } else {
         var token by rememberSaveable { mutableStateOf("") }
         PanelBlock("集成密钥") {
             SecretField(token, { token = it }, "ntn_…")
             Button(onClick = { vm.discover(token) }, enabled = token.isNotBlank() && !busy) { Text(if (busy) "正在检查…" else "下一步") }
         }
-        if (vm.signInAvailable) ActionRow(Icons.AutoMirrored.Rounded.Login, "改用 Notion 登录", enabled = !busy) { onUseToken(false) }
+        if (vm.signInAvailable) ActionRow(R.drawable.ic_sym_login, "改用 Notion 登录", enabled = !busy) { onUseToken(false) }
     }
 }
 
@@ -203,10 +194,10 @@ private fun SignInRows(vm: SettingsViewModel, title: String, busy: Boolean) {
 private fun PickGroup(vm: SettingsViewModel, step: ConnectStep.Pick) {
     SettingsSection("选一个数据库 · ${step.workspace}") {
         step.sources.forEach { source ->
-            ActionRow(Icons.Rounded.Storage, source.name, value = "${source.properties.size} 个字段", enabled = !step.busy) { vm.connect(source) }
+            ActionRow(R.drawable.ic_sym_dataset, source.name, value = "${source.properties.size} 个字段", enabled = !step.busy) { vm.connect(source) }
         }
         val again = if (step.credential is NotionCredential.OAuth) "重新登录" else "换一个密钥"
-        ActionRow(Icons.AutoMirrored.Rounded.ArrowBack, again, enabled = !step.busy, onClick = vm::back)
+        ActionRow(R.drawable.ic_sym_back, again, enabled = !step.busy, onClick = vm::back)
     }
     if (step.error != null) SettingsHint(step.error, MaterialTheme.colorScheme.error)
     SettingsHint(if (step.busy) "正在连接…" else "Leaf 会补上缺的字段，并在里面找或新建一行「涂鸦墙」。")
@@ -249,12 +240,12 @@ private fun AppearanceGroup(vm: SettingsViewModel) {
     val appearance by vm.appearance.collectAsStateWithLifecycle()
     SettingsSection("外观") {
         ChoiceRow(
-            Icons.Rounded.TextFields, "正文字体", ReadingFont.entries, appearance.font, { it.label },
+            R.drawable.ic_sym_text_size, "正文字体", ReadingFont.entries, appearance.font, { it.label },
             onPick = { vm.setAppearance(appearance.copy(font = it)) },
             // Each choice is set in the face it picks.
             face = { font -> MaterialTheme.typography.labelLarge.merge(TextStyle(fontFamily = if (font == ReadingFont.Sans) GoogleSansFlex else FontFamily.Serif)) },
         )
-        ChoiceRow(Icons.Rounded.DarkMode, "深浅色", ThemeMode.entries, appearance.theme, { it.label }, onPick = { vm.setAppearance(appearance.copy(theme = it)) })
+        ChoiceRow(R.drawable.ic_sym_dark_mode, "深浅色", ThemeMode.entries, appearance.theme, { it.label }, onPick = { vm.setAppearance(appearance.copy(theme = it)) })
     }
 }
 
@@ -265,10 +256,10 @@ private fun VoiceGroup(vm: SettingsViewModel) {
     var text by rememberSaveable { mutableStateOf("") }
     val saved = masked
     SettingsSection("按住说") {
-        SettingsRow(Icons.Rounded.Mic, "转写", value = if (saved != null) "ElevenLabs" else "本机识别")
+        SettingsRow(R.drawable.ic_sym_mic, "转写", value = if (saved != null) "ElevenLabs" else "本机识别")
         if (saved != null) {
-            SettingsRow(Icons.Rounded.Key, "ElevenLabs 密钥", value = saved)
-            ActionRow(Icons.Rounded.LinkOff, "移除密钥", titleColor = MaterialTheme.colorScheme.error, onClick = vm::clearSpeechKey)
+            SettingsRow(R.drawable.ic_sym_key, "ElevenLabs 密钥", value = saved)
+            ActionRow(R.drawable.ic_sym_link_off, "移除密钥", titleColor = MaterialTheme.colorScheme.error, onClick = vm::clearSpeechKey)
         } else {
             PanelBlock("ElevenLabs 密钥") {
                 SecretField(text, { text = it }, "sk_…")
@@ -288,8 +279,8 @@ private fun AboutGroup() {
     val context = LocalContext.current
     var crash by remember { mutableStateOf(CrashLog.read(context)) }
     SettingsSection("关于") {
-        SettingsRow(Icons.Rounded.Info, "版本", value = "${BuildConfig.VERSION_NAME} · ${BuildConfig.GIT_HASH}")
-        ActionRow(Icons.Rounded.BugReport, "复制崩溃日志", value = if (crash == null) "没有" else "有一份", enabled = crash != null) {
+        SettingsRow(R.drawable.ic_sym_info, "版本", value = "${BuildConfig.VERSION_NAME} · ${BuildConfig.GIT_HASH}")
+        ActionRow(R.drawable.ic_sym_bug, "复制崩溃日志", value = if (crash == null) "没有" else "有一份", enabled = crash != null) {
             crash?.let { copy(context, it) }
             CrashLog.clear(context)
             crash = null

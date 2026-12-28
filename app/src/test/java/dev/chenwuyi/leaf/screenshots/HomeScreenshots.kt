@@ -60,11 +60,11 @@ class HomeScreenshots {
 
     @Test
     @Config(qualifiers = "w411dp-h891dp-xhdpi")
-    fun phone_loading() = shoot("home-phone-5-loading") { LeafTheme { HomePane(emptyList(), emptyList(), HomeFilter.All, emptyList(), emptyList(), null, { _, _ -> }, {}, {}, {}, loading = true) } }
+    fun phone_loading() = shoot("home-phone-5-loading") { LeafTheme { HomePane(emptyList(), emptyList(), HomeFilter.All, emptyList(), emptyList(), null, { _, _ -> }, {}, {}, loading = true) } }
 
     @Test
     @Config(qualifiers = "w411dp-h891dp-night-xhdpi")
-    fun phone_loading_dark() = shoot("home-phone-6-loading-dark") { LeafTheme { HomePane(emptyList(), emptyList(), HomeFilter.All, emptyList(), emptyList(), null, { _, _ -> }, {}, {}, {}, loading = true) } }
+    fun phone_loading_dark() = shoot("home-phone-6-loading-dark") { LeafTheme { HomePane(emptyList(), emptyList(), HomeFilter.All, emptyList(), emptyList(), null, { _, _ -> }, {}, {}, loading = true) } }
 
     @Composable
     private fun home(filter: HomeFilter, drawerOpen: Boolean) = LeafTheme {
@@ -73,13 +73,13 @@ class HomeScreenshots {
         val drawer = rememberDrawerState(if (drawerOpen) DrawerValue.Open else DrawerValue.Closed)
         ModalNavigationDrawer(
             drawerState = drawer,
-            drawerContent = { HomeDrawer(drawer, filter, TagRules.colorsInUse(scribbles, essays), TagRules.all(scribbles, essays), {}, {}) },
+            drawerContent = { HomeDrawer(drawer, filter, TagRules.colorsInUse(scribbles, essays), TagRules.all(scribbles, essays), {}, {}, {}) },
         ) {
             HomePane(
                 scribbles.filter { TagRules.matches(it, filter) },
                 essays.filter { TagRules.matches(it, filter) },
                 filter, scribbles, essays, null,
-                { _, _ -> }, {}, {}, {},
+                { _, _ -> }, {}, {},
             )
         }
     }

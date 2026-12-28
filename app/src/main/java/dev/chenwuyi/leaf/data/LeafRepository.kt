@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 
 /**
@@ -16,16 +17,28 @@ interface LeafRepository {
     val scribbles: Flow<List<Scribble>>
     val essays: Flow<List<Essay>>
 
+    /** Whether the essay has changes Notion does not have yet. */
+    fun unsent(essayId: String): Flow<Boolean> = flowOf(false)
+
     suspend fun addScribble(text: String, color: NotionColor, photo: Picture? = null): Scribble
     suspend fun recolor(ids: Set<String>, color: NotionColor)
     suspend fun deleteScribbles(ids: Set<String>): List<Scribble>
     suspend fun restoreScribbles(scribbles: List<Scribble>)
     suspend fun newEssay(): Essay
-    suspend fun updateEssay(essay: Essay)
+
+    /**
+     * Stores the essay. The editor calls this for every key with the whole essay, so by the time its turn
+     * comes a copy may already have been replaced by a newer one: when [current] says so it is not written,
+     * and the store never falls behind the typing.
+     */
+    suspend fun updateEssay(essay: Essay, current: () -> Boolean = { true })
+
     /** Copies scribbles into [essayId], or a new essay when null. Returns the essay's id. */
     suspend fun copyToEssay(scribbleIds: Set<String>, essayId: String?): String
     /** Fetches an essay's body from Notion when it is not loaded yet (no-op when offline or unconnected). */
     suspend fun loadEssayBody(essayId: String) {}
+    /** Fetches the open essay's body again so edits made elsewhere arrive; skipped while its own edits wait to go out. */
+    suspend fun refreshEssayBody(essayId: String) {}
     /** A fresh link to an attached file (Notion's signed URLs expire after an hour); null when unreachable. */
     suspend fun fileUrl(blockId: String): String? = null
     /** An essay photo's image bytes, for saving to the gallery; null for sample art or when unreachable. */
@@ -41,6 +54,12 @@ interface LeafRepository {
 
     /** Removes the essay; in Notion its page goes to the trash. */
     suspend fun deleteEssay(essayId: String)
+
+    /**
+     * Removes an essay nothing was ever put in: made with + and left as it was. Never one that had something
+     * in it, even if that was taken out again, and never one that is in Notion or may be on its way there.
+     */
+    suspend fun discardIfUntouched(essayId: String)
 }
 
 class InMemoryLeafRepository(
@@ -75,7 +94,8 @@ class InMemoryLeafRepository(
     }
 
     override suspend fun newEssay(): Essay {
-        val e = Essay(newId(), "", listOf(EssayBlock.Paragraph(newId(), "")), NotionColor.Default, null, false, clock(), createdAt = clock())
+        val now = clock()
+        val e = Essay(newId(), "", listOf(EssayBlock.Paragraph(newId(), "")), NotionColor.Default, null, false, now, createdAt = now)
         essayState.update { it + e }
         return e
     }
@@ -92,7 +112,12 @@ class InMemoryLeafRepository(
         essayState.update { list -> list.filterNot { it.id == essayId } }
     }
 
-    override suspend fun updateEssay(essay: Essay) {
+    override suspend fun discardIfUntouched(essayId: String) {
+        essayState.update { list -> list.filterNot { it.id == essayId && it.untouched() } }
+    }
+
+    override suspend fun updateEssay(essay: Essay, current: () -> Boolean) {
+        if (!current()) return
         essayState.update { list -> list.map { if (it.id == essay.id) essay.copy(editedAt = clock()) else it } }
     }
 
@@ -108,6 +133,10 @@ class InMemoryLeafRepository(
         return result.id
     }
 }
+
+/** As + left it: nothing written or chosen, and no change ever stored (each one moves [Essay.editedAt]). */
+private fun Essay.untouched(): Boolean = createdAt == editedAt && title.isEmpty() && color == NotionColor.Default && !pinned && cover == null && tags.isEmpty() &&
+    blocks.all { it is EssayBlock.Paragraph && it.text.isEmpty() && it.type == "paragraph" && it.color == NotionColor.Default && !it.fixed }
 
 /** Reordering, kept pure so the editor's live drag and the stored order agree. */
 object BlockOrder {

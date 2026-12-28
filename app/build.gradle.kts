@@ -52,9 +52,9 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.compose.animation)
     debugImplementation(libs.compose.ui.tooling)
+    debugImplementation(libs.compose.ui.test.manifest)
 
     implementation(libs.material3.expressive)
-    implementation(libs.material.icons.extended)
     implementation(libs.graphics.shapes)
 
     implementation(libs.core.ktx)
@@ -74,6 +74,8 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.okhttp.mockwebserver)
+    // Finds popup windows (menus) the way the probe cannot.
+    testImplementation(libs.compose.ui.test.junit4)
     testImplementation(libs.work.testing)
 }
 

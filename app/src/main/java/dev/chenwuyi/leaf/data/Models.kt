@@ -66,17 +66,17 @@ sealed interface EssayBlock {
     /** A copy of a scribble's synced block: it always renders from the live scribble. */
     data class SyncedScribble(override val id: String, val scribbleId: String) : EssayBlock
 
-    /** An image block; [caption] is Notion's image caption. */
     /** A Notion file, PDF, video or audio block: shown as a card that opens it; Leaf does not edit it. */
     data class Attachment(override val id: String, val type: String, val name: String, val url: String?) : EssayBlock
 
+    /** An image block; [caption] is Notion's image caption. */
     data class Photo(override val id: String, val picture: Picture, val caption: String = "") : EssayBlock
 
     companion object {
         /** Notion's divider block; Leaf draws it as a rule and can insert one. */
         const val Divider = "divider"
 
-        /** Notion's table of contents block; Leaf draws it as a small 目录 key that opens the outline. */
+        /** Notion's table of contents block; Leaf leaves it out of the page, as the bar's 目录 key opens the outline. */
         const val TableOfContents = "table_of_contents"
     }
 }

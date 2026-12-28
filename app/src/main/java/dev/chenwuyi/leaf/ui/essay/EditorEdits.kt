@@ -8,14 +8,15 @@ import dev.chenwuyi.leaf.data.Scribble
 
 /**
  * What the editor's 插入 panel can add, in Craft's order: text styles, lists, then media. [type] is the
- * Notion block type it becomes; [glyph] is the tile's big letter, as Craft draws H1, H2, P.
+ * Notion block type it becomes; [glyph] is the tile's big letter, as Craft draws H1, H2, P. 引用 has
+ * none: its tile draws the shared quote symbol (ic_sym_quote), as the style card does, not a ❝ glyph.
  */
 enum class InsertKind(val label: String, val type: String, val glyph: String) {
     Paragraph("正文", "paragraph", "P"),
     Title("大标题", "heading_1", "H1"),
     Heading("标题", "heading_2", "H2"),
     Subheading("小标题", "heading_3", "H3"),
-    Quote("引用", "quote", "❝"),
+    Quote("引用", "quote", ""),
     Bullet("列表", "bulleted_list_item", "•"),
     Numbered("编号", "numbered_list_item", "1."),
     Photo("照片", "image", ""),
@@ -24,7 +25,8 @@ enum class InsertKind(val label: String, val type: String, val glyph: String) {
     ;
 
     companion object {
-        val TextStyles = listOf(Paragraph, Title, Heading, Subheading, Quote)
+        /** The heading kinds in the style card's order (大标题 / 标题 / 小标题 / 正文), then 引用. */
+        val TextStyles = listOf(Title, Heading, Subheading, Paragraph, Quote)
         val Lists = listOf(Bullet, Numbered)
     }
 }
@@ -53,9 +55,51 @@ object EditorEdits {
         if (lines.all { it.isEmpty() } && lines.size == 2 && block.type in Continuing) {
             return essay.replace(block.copy(text = "", type = "paragraph")) to null
         }
-        val type = if (block.type in Continuing) block.type else "paragraph"
-        val next = lines.drop(1).map { EssayBlock.Paragraph(newId(), it, type) }
-        return insertAfter(essay.replace(block.copy(text = lines.first())), block.id, next) to next.last().id
+        val (next, ids) = lines(essay, listOf(blockId), lines, at = 0, gone = 0, newId)
+        return next to ids.last()
+    }
+
+    /**
+     * The text of the consecutive blocks [ids], edited as [lines] of one text: the edit began on line [at] and
+     * took out [gone] line breaks. A line break put in makes a block after the one it was typed in, one taken
+     * out joins the next block to it. Returns the ids the lines have now.
+     */
+    fun lines(essay: Essay, ids: List<String>, lines: List<String>, at: Int, gone: Int, newId: () -> String): Pair<Essay, List<String>> {
+        val texts = essay.blocks.filterIsInstance<EssayBlock.Paragraph>().associateBy { it.id }
+        val type = texts[ids[at]]?.type?.takeIf { it in Continuing } ?: "paragraph"
+        val fresh = List(lines.size - (ids.size - gone)) { newId() }
+        val next = ids.take(at + 1) + fresh + ids.drop(at + 1 + gone)
+        val blocks = next.mapIndexed { i, id -> texts[id]?.copy(text = lines[i]) ?: EssayBlock.Paragraph(id, lines[i], type) }
+        val start = essay.blocks.indexOfFirst { it.id == ids.first() }
+        val rest = essay.blocks.drop(start).filterNot { it.id in ids }
+        return essay.copy(blocks = essay.blocks.take(start) + blocks + rest) to next
+    }
+
+    /** Whether Enter in this block makes another of its kind: a list item. */
+    fun continues(essay: Essay, blockId: String): Boolean =
+        (essay.blocks.firstOrNull { it.id == blockId } as? EssayBlock.Paragraph)?.type in Continuing
+
+    /** What Backspace at the start of a block leaves: the essay, and the block and place the cursor goes to (null: the title). */
+    data class Joined(val essay: Essay, val to: String?, val caret: Int)
+
+    /**
+     * Backspace at the start of the block [blockId]: its words join the text block before it. An empty block
+     * is removed, wherever it is, and the cursor goes to the nearest text. Null when nothing happens: there is
+     * nothing to join to, or a block holds more in Notion than Leaf can write back (children, formatting) and
+     * joining would lose it.
+     */
+    fun joined(essay: Essay, blockId: String): Joined? {
+        val at = essay.blocks.indexOfFirst { it.id == blockId }
+        val block = essay.blocks.getOrNull(at) as? EssayBlock.Paragraph ?: return null
+        if (block.fixed || essay.blocks.size == 1) return null
+        val before = essay.blocks.getOrNull(at - 1)
+        if (block.text.isNotEmpty()) {
+            if (before !is EssayBlock.Paragraph || before.fixed) return null
+            return Joined(remove(essay.replace(before.copy(text = before.text + block.text)), blockId), before.id, before.text.length)
+        }
+        val above = essay.blocks.take(at).lastOrNull { it is EssayBlock.Paragraph } as? EssayBlock.Paragraph
+        val below = essay.blocks.drop(at + 1).firstOrNull { it is EssayBlock.Paragraph }
+        return Joined(remove(essay, blockId), (above ?: below)?.id, above?.text?.length ?: 0)
     }
 
     /** A block for a picked 插入 kind; [Photo] and [Scribble] are built from what was picked instead. */
@@ -76,12 +120,6 @@ object EditorEdits {
         scribbles.filter { it.text.isNotBlank() || it.photo is Picture.Local }.sortedByDescending { it.createdAt }
 
     fun remove(essay: Essay, blockId: String): Essay = essay.copy(blocks = essay.blocks.filter { it.id != blockId })
-
-    /** The block before [blockId], to move the cursor to when it is removed. */
-    fun before(essay: Essay, blockId: String): String? {
-        val at = essay.blocks.indexOfFirst { it.id == blockId }
-        return if (at > 0) essay.blocks[at - 1].id else null
-    }
 
     /** Turns a text block into another text kind (样式), keeping its words and colour. */
     fun restyle(essay: Essay, blockId: String, type: String): Essay {

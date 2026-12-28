@@ -16,13 +16,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import dev.chenwuyi.leaf.LeafApplication
 import dev.chenwuyi.leaf.data.voice.VoiceRecognizers
+import dev.chenwuyi.leaf.data.NotionColor
+import dev.chenwuyi.leaf.data.Picture
 import dev.chenwuyi.leaf.ui.capture.Capture
+import dev.chenwuyi.leaf.ui.capture.CaptureHold
 import dev.chenwuyi.leaf.ui.capture.CaptureSheet
 import dev.chenwuyi.leaf.ui.capture.VoiceSession
+import dev.chenwuyi.leaf.ui.capture.captureFrom
+import dev.chenwuyi.leaf.ui.capture.saved
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
 import dev.chenwuyi.leaf.AppTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 
 /**
@@ -31,42 +37,53 @@ import kotlinx.coroutines.launch
  * does not open.
  */
 class QuickCaptureActivity : ComponentActivity() {
-    private var capture by mutableStateOf<Capture?>(null)
+    private val container by lazy { (application as LeafApplication).container }
+    private val hold = CaptureHold { text, color, photo -> save(text, color, photo) }
+
+    /** Every save so far: a shared photo can only be read while this activity holds the grant to it. */
+    private val saves = mutableListOf<Job>()
+
+    private fun save(text: String, color: NotionColor, photo: Picture?) {
+        saves += container.scope.launch { container.repository.addScribble(text, color, photo) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        capture = QuickIntents.capture(intent) ?: return finish()
-        val container = (application as LeafApplication).container
+        // A rotation brings back what the sheet held, which can be more than the last intent alone.
+        val first = (savedInstanceState?.getString(HeldKey)?.let(::captureFrom) ?: QuickIntents.capture(intent)) ?: return finish()
+        hold.open(first)
         setContent {
             AppTheme(container.appearance) {
                 val context = LocalContext.current
                 val scope = rememberCoroutineScope()
                 val voice = remember { VoiceSession(VoiceRecognizers.forScribbles(context), scope) }
-                var saving by remember { mutableStateOf<Job?>(null) }
+                val capture = hold.capture
+                var finished by remember { mutableStateOf(false) }
                 DisposableEffect(Unit) { onDispose { voice.cancel() } }
                 LaunchedEffect(capture) {
                     if (capture != Capture.Voice) voice.cancel()
                     if (capture == null) {
-                        // A shared photo can only be read while this activity holds the grant, so the copy
-                        // finishes before the activity does. A save first shows the sheet's tick; then the
-                        // slide-out plays.
-                        val saved = saving
-                        saved?.join()
-                        delay(if (saved != null) LeafMotion.SheetFinishMillis + SlideOutMillis else SlideOutMillis)
+                        // The copies of shared photos finish before the activity does. A save first shows the
+                        // sheet's tick; then the slide-out plays.
+                        saves.toList().joinAll()
+                        delay(if (finished) LeafMotion.SheetFinishMillis + SlideOutMillis else SlideOutMillis)
                         finish()
                     }
                 }
-                BackHandler(capture != null) { capture = null }
+                BackHandler(capture != null, hold::close)
                 CaptureSheet(
                     capture,
                     voice,
-                    onDismiss = { capture = null },
+                    onDismiss = hold::close,
                     onSave = { text, color, photo ->
                         // The sheet's own tick says 记下了, so there is no toast.
-                        saving = container.scope.launch { container.repository.addScribble(text, color, photo) }
-                        capture = null
+                        save(text, color, photo)
+                        finished = true
+                        hold.close()
                     },
+                    hint = if (hold.keptPhoto) KeptPhotoHint else null,
+                    onDraft = hold::drafted,
                 )
             }
         }
@@ -75,10 +92,16 @@ class QuickCaptureActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         QuickIntents.capture(intent)?.let {
-            // Recreation (a rotation) rebuilds the sheet from the activity's intent, so it must be the latest one.
             setIntent(intent)
-            capture = it
+            // Over an unsaved scribble the new words are added to it, and a photo that has to give way is
+            // saved first; nothing is thrown away.
+            hold.arrive(it)
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(HeldKey, hold.capture.saved())
     }
 
     override fun finish() {
@@ -90,3 +113,5 @@ class QuickCaptureActivity : ComponentActivity() {
 }
 
 private const val SlideOutMillis = 260L
+private const val HeldKey = "capture"
+private const val KeptPhotoHint = "上一张照片已经记下了"

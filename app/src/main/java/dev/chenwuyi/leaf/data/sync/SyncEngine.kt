@@ -21,6 +21,7 @@ import dev.chenwuyi.leaf.data.notion.RemoteScribble
 import dev.chenwuyi.leaf.data.settings.Connection
 import dev.chenwuyi.leaf.data.settings.ConnectionStore
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -80,6 +81,11 @@ class SyncEngine(
     @Volatile private var current: Job? = null
     private val statusState = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
     val status: StateFlow<SyncStatus> = statusState.asStateFlow()
+
+    /** Essays whose page Notion was asked for and that are not linked to one: it may exist all the same. */
+    private val creating: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    fun beingCreated(essayId: String): Boolean = essayId in creating
 
     /** One piece of sync work at a time; [alone] cuts it short, and it then returns [cut]. */
     private suspend fun <T> turn(cut: T, work: suspend () -> T): T = mutex.withLock {
@@ -256,8 +262,17 @@ class SyncEngine(
     /** The essay's page, created when it has none yet; null when the essay was deleted while it was being created. */
     private suspend fun pageOf(token: String, c: Connection, row: EssayEntity): String? {
         row.pageId?.let { return it }
-        val id = notion.createPage(token, source(c), row.title, LeafSchema.TypeEssay)
-        if (dao.linkEssay(row.id, id) > 0) return id
+        creating += row.id
+        val id = try {
+            notion.createPage(token, source(c), row.title, LeafSchema.TypeEssay)
+        } catch (failure: NotionException) {
+            // A refusal is a clear no. With no answer in time, or one that makes no sense, the page may be there.
+            if (failure.reason != NotionFailure.Unavailable && failure.reason != NotionFailure.InvalidResponse) creating -= row.id
+            throw failure
+        }
+        val linked = dao.linkEssay(row.id, id) > 0
+        creating -= row.id
+        if (linked) return id
         notion.trashPage(token, id)
         return null
     }
@@ -474,21 +489,29 @@ class SyncEngine(
     }
 
     /** Loads one essay's body unless it is loaded already or has edits still waiting to go out. */
-    suspend fun loadBody(essayId: String): Unit = turn(Unit) { fetchBody(essayId) }
+    suspend fun loadBody(essayId: String): Unit = turn(Unit) { fetchBody(essayId, again = false) }
 
-    private suspend fun fetchBody(essayId: String) {
+    /**
+     * Fetches the body of the essay open in the 写作台 again, so edits made elsewhere (Notion, the Mac)
+     * reach the open window. Only that one page is fetched, and only while nothing of it waits to go out.
+     */
+    suspend fun refreshBody(essayId: String): Unit = turn(Unit) { fetchBody(essayId, again = true) }
+
+    private suspend fun fetchBody(essayId: String, again: Boolean) {
         store.connection.value ?: return
         val token = store.token() ?: return
         val essay = dao.essay(essayId) ?: return
         val pageId = essay.pageId ?: return
-        if (essay.bodyLoaded) return
+        if (essay.bodyLoaded && !again) return
         val waiting = pending()
         if (essayId in waiting || dao.blocksOf(essayId).any { it.id in waiting }) return
         val before = dao.blocksOf(essayId)
         val blocks = try { auth.withToken(token) { notion.essayBody(it, pageId) } } catch (_: NotionException) { return }
         // Blocks already known keep their local ID, so an edit made from the old list still lands on them.
         val known = before.filter { it.blockId != null }.associate { it.blockId to it.id }
-        val rows = blocks.mapIndexed { i, b ->
+        // A block deleted here whose DeleteBlock has not gone out yet is still in Notion; its op targets
+        // the Notion block ID, so drop it from the fetched body rather than bring it back.
+        val rows = blocks.filter { it.blockId !in waiting }.mapIndexed { i, b ->
             EssayBlockEntity(known[b.blockId] ?: newId(), essayId, i, b.blockId, b.type, b.text, b.color.apiName, photo = b.imageUrl, fixed = b.fixed)
         }
         // The editor writes without this mutex, so typing during the fetch must win over the fetched body.

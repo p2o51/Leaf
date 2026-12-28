@@ -8,6 +8,9 @@ import dev.chenwuyi.leaf.data.Scribble
 import dev.chenwuyi.leaf.quick.QuickIntents
 import dev.chenwuyi.leaf.quick.WidgetLines
 import dev.chenwuyi.leaf.ui.capture.Capture
+import dev.chenwuyi.leaf.ui.capture.captureFrom
+import dev.chenwuyi.leaf.ui.capture.saved
+import dev.chenwuyi.leaf.ui.capture.with
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -47,6 +50,19 @@ class QuickCaptureTest {
     @Test
     fun should_take_selected_text_when_it_is_sent_from_the_text_menu() {
         assertEquals(Capture.Text("一段选中的话"), capture(Intent.ACTION_PROCESS_TEXT, "text/plain", text = "一段选中的话"))
+    }
+
+    @Test
+    fun should_keep_the_photo_when_text_is_shared_over_it() {
+        val photo = Capture.Photo(Picture.Local("content://media/1"), "晚霞")
+        assertEquals(Capture.Photo(Picture.Local("content://media/1"), "一句话"), photo.with(Capture.Text("一句话")))
+        assertEquals(Capture.Text("第二句"), Capture.Text("第一句").with(Capture.Text("第二句")))
+    }
+
+    @Test
+    fun should_bring_back_the_same_capture_when_the_sheet_is_rebuilt() {
+        listOf(Capture.Text("两行\n文字"), Capture.Voice, Capture.Photo(Picture.Local("content://media/1"), "晚霞")).forEach { assertEquals(it, captureFrom(it.saved())) }
+        assertNull(captureFrom((null as Capture?).saved()))
     }
 
     @Test

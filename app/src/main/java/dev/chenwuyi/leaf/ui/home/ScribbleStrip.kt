@@ -117,7 +117,8 @@ fun ScribbleStrip(scribbles: List<Scribble>, onOpen: (focusId: String?, near: Se
             }
             .clickable(interactionSource = null, indication = null) { onOpen(null, emptySet()) }
             .horizontalScroll(scroll)
-            .padding(vertical = 10.dp),
+            // None below: the 随笔 label brings its own 24dp break, and more made the gap uneven.
+            .padding(top = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (scribbles.isEmpty()) {
