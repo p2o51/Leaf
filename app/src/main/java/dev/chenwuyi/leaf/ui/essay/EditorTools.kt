@@ -271,17 +271,19 @@ fun StyleControls(block: EssayBlock.Paragraph?, onType: (String) -> Unit, onColo
             ) {
                 Headings.forEach { (type, label) ->
                     val on = block.type == type
+                    val fill by animateColorAsState(if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, LeafMotion.effects(), label = "kind fill")
+                    val ink by animateColorAsState(if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface, LeafMotion.effects(), label = "kind ink")
                     Text(
                         label,
                         Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                            .background(fill)
                             .clickable(role = Role.Tab) { onType(type) }
                             .semantics { selected = on }
                             .padding(vertical = 10.dp),
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        color = ink,
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -289,12 +291,13 @@ fun StyleControls(block: EssayBlock.Paragraph?, onType: (String) -> Unit, onColo
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Shapes.forEach { (type, label, icon) ->
                     val on = block.type == type
+                    val fill by animateColorAsState(if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest, LeafMotion.effects(), label = "shape fill")
                     Row(
                         Modifier
                             .weight(1f)
                             .height(44.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest)
+                            .background(fill)
                             .clickable(role = Role.Checkbox) { onType(if (on) "paragraph" else type) }
                             .semantics { selected = on },
                         horizontalArrangement = Arrangement.Center,

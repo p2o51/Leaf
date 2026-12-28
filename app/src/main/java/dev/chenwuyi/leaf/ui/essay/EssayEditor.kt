@@ -6,6 +6,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -911,12 +912,13 @@ private fun SidePanel(tab: SideTab, onTab: (SideTab) -> Unit, modifier: Modifier
         ) {
             SideTab.entries.forEach { t ->
                 val on = t == tab
+                val fill by animateColorAsState(if (on) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent, LeafMotion.effects(), label = "side tab")
                 Text(
                     t.label,
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(if (on) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent)
+                        .background(fill)
                         .clickable(role = Role.Tab) { onTab(t) }
                         .semantics { selected = on }
                         .padding(vertical = 10.dp),
