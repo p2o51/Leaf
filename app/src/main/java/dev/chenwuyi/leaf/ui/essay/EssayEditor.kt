@@ -113,6 +113,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -335,6 +336,7 @@ fun EssayEditor(
         drag.end()
         moved
     }
+    val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
     val barHeight = 64.dp
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -576,7 +578,11 @@ fun EssayEditor(
                         hasOutline = headings.isNotEmpty(),
                         hasCover = cover != null,
                         onBack = onBack,
-                        onOutline = { outlineOpen = true },
+                        onOutline = {
+                            // The cursor's handle is drawn over everything, so it goes before the outline comes.
+                            focusManager.clearFocus()
+                            outlineOpen = true
+                        },
                         onPickCover = { pickCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                         onRemoveCover = { onCover(null) },
                         modifier = Modifier.align(Alignment.TopCenter),
