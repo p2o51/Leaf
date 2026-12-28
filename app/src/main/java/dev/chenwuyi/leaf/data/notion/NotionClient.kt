@@ -4,10 +4,12 @@ import java.io.IOException
 import kotlin.coroutines.resumeWithException
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -79,7 +81,12 @@ class NotionClient(
         lastRequestAt = System.nanoTime() / 1_000_000
     }
 
-    private suspend fun call(token: String, method: String, path: String, body: RequestBody?, query: Map<String, String?> = emptyMap()): JSONObject {
+    // Off the main thread, where 设置 connects from: the reply's body can come after its headers, and reading or
+    // closing it there ends the app (NetworkOnMainThreadException).
+    private suspend fun call(token: String, method: String, path: String, body: RequestBody?, query: Map<String, String?> = emptyMap()): JSONObject =
+        withContext(Dispatchers.IO) { send(token, method, path, body, query) }
+
+    private suspend fun send(token: String, method: String, path: String, body: RequestBody?, query: Map<String, String?>): JSONObject {
         if (token.isBlank() || token.any { it == '\n' || it == '\r' }) throw NotionException(NotionFailure.Unauthorized)
         val url = baseUrl.newBuilder().addEncodedPathSegments(path).apply {
             query.forEach { (k, v) -> if (v != null) addQueryParameter(k, v) }
