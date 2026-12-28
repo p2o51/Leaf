@@ -434,12 +434,15 @@ fun EssayEditor(
                                     Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = LeafMotion.still())
                                 }
                                 // Photos and rules move on a long press; text keeps its long press for selecting words.
-                                val longPressDrag = if (block is EssayBlock.Photo || (block is EssayBlock.Other && BlockOrder.movable(block))) {
+                                val letGo = { if (!endDrag() && block is EssayBlock.Photo) captioning = MenuFor + block.id }
+                            val longPressDrag = if (block is EssayBlock.Photo || (block is EssayBlock.Other && BlockOrder.movable(block))) {
                                     Modifier.pointerInput(block.id) {
                                         detectDragGesturesAfterLongPress(
                                             onDragStart = { startDrag(block.id) },
-                                            onDragEnd = { if (!endDrag() && block is EssayBlock.Photo) captioning = MenuFor + block.id },
-                                            onDragCancel = { endDrag() },
+                                            onDragEnd = letGo,
+                                            // Let go without moving, the lift is taken by the tap handler on the same picture, and
+                                            // Compose reports that as a cancel; the menu never opened.
+                                            onDragCancel = letGo,
                                         ) { change, amount ->
                                             change.consume()
                                             dragBy(amount.y)
