@@ -20,6 +20,7 @@ import dev.chenwuyi.leaf.quick.WidgetUpdates
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class LeafApplication : Application() {
     lateinit var container: AppContainer
@@ -60,5 +61,7 @@ class AppContainer(context: Context) {
 
     init {
         WidgetUpdates.start(context, scope, repository.scribbles)
+        // Unused photos only take up space; if anything about this fails, they stay.
+        scope.launch(Dispatchers.IO) { runCatching { photos.sweep { repository.photosInUse() } } }
     }
 }
