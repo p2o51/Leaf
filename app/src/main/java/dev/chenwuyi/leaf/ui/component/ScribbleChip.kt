@@ -1,7 +1,12 @@
 package dev.chenwuyi.leaf.ui.component
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -9,9 +14,12 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,8 +32,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.chenwuyi.leaf.R
 import dev.chenwuyi.leaf.data.NotionColor
 import dev.chenwuyi.leaf.data.Scribble
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
@@ -75,35 +87,48 @@ fun ScribbleChip(
         label = "scribble fill",
     )
     val press = rememberLeafPressScale(pressed)
-    val m = modifier.leafPress(press).clip(shape).onSecondaryClick(onLongClick).combinedClickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick, onLongClick = onLongClick)
-    val photo = scribble.photo
-    if (photo != null) {
-        Box(m.size(if (large) 150.dp else 88.dp, if (large) 110.dp else 64.dp), contentAlignment = Alignment.BottomStart) {
-            PictureView(photo, Modifier.matchParentSize())
-            // A photo has no paper to recolour, so selection washes it in leaf-green-container instead.
-            val wash by animateFloatAsState(if (mark == ChipMark.Selected) 0.55f else 0f, LeafMotion.effects(), label = "photo selected")
-            if (wash > 0f) Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = wash)))
-            if (scribble.text.isNotBlank()) {
-                Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color(0x8C000000))))
-                Text(
-                    scribble.text,
-                    Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+    val m = Modifier.leafPress(press).clip(shape).onSecondaryClick(onLongClick).combinedClickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick, onLongClick = onLongClick)
+    Box(modifier.semantics { if (mark == ChipMark.Selected) selected = true }) {
+        val photo = scribble.photo
+        if (photo != null) {
+            Box(m.size(if (large) 150.dp else 88.dp, if (large) 110.dp else 64.dp), contentAlignment = Alignment.BottomStart) {
+                PictureView(photo, Modifier.matchParentSize())
+                // A photo has no paper to recolour, so selection washes it in leaf-green-container instead.
+                val wash by animateFloatAsState(if (mark == ChipMark.Selected) 0.55f else 0f, LeafMotion.effects(), label = "photo selected")
+                if (wash > 0f) Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = wash)))
+                if (scribble.text.isNotBlank()) {
+                    Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color(0x8C000000))))
+                    Text(
+                        scribble.text,
+                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else {
+            Text(
+                scribble.text,
+                m.background(fill).widthIn(max = if (singleLine) 250.dp else 560.dp).padding(horizontal = 15.dp, vertical = 9.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (mark == ChipMark.Selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                maxLines = if (singleLine) 1 else Int.MAX_VALUE,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        // Green paper beside a green scribble says nothing, so a picked one also carries a tick on its corner.
+        AnimatedVisibility(
+            mark == ChipMark.Selected,
+            Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-6).dp),
+            enter = fadeIn(LeafMotion.effects()) + scaleIn(LeafMotion.livelyFast(), initialScale = 0.6f),
+            exit = fadeOut(LeafMotion.effects()) + scaleOut(LeafMotion.livelyFast(), targetScale = 0.6f),
+        ) {
+            Box(Modifier.size(20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_sym_check), null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimary)
             }
         }
-    } else {
-        Text(
-            scribble.text,
-            m.background(fill).widthIn(max = if (singleLine) 250.dp else 560.dp).padding(horizontal = 15.dp, vertical = 9.dp),
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (mark == ChipMark.Selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-            maxLines = if (singleLine) 1 else Int.MAX_VALUE,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
