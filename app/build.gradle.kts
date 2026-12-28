@@ -55,7 +55,6 @@ dependencies {
     debugImplementation(libs.compose.ui.test.manifest)
 
     implementation(libs.material3.expressive)
-    implementation(libs.material.icons.extended)
     implementation(libs.graphics.shapes)
 
     implementation(libs.core.ktx)
