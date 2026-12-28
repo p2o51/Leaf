@@ -31,6 +31,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -92,6 +93,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -108,6 +110,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -120,6 +123,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -424,9 +428,6 @@ fun EssayEditor(
                                         translationY = drag.offset
                                         scaleX = 1.02f
                                         scaleY = 1.02f
-                                        shadowElevation = 12.dp.toPx()
-                                        shape = RoundedCornerShape(18.dp)
-                                        clip = false
                                     }
                                 } else {
                                     // Blocks re-flow (Enter splitting a paragraph, a neighbour swapping under a drag) in the
@@ -452,6 +453,7 @@ fun EssayEditor(
                                     Modifier
                                 }
                                 Readable(lift) {
+                                    if (dragging) DragPaper(block, byId)
                                     when (block) {
                                         is EssayBlock.Paragraph -> TextBlock(
                                             block,
@@ -954,6 +956,33 @@ private fun SidePanel(tab: SideTab, onTab: (SideTab) -> Unit, modifier: Modifier
 private val SidePanelFrom = 760.dp
 
 private const val AdoptAfterMillis = 1_500L
+
+/**
+ * The paper a dragged block is lifted on: its own shape, and for bare text a sheet a little larger than the
+ * words. The shadow used to be cast by the whole row, page margins and all, and showed through as a grey frame.
+ */
+@Composable
+private fun BoxScope.DragPaper(block: EssayBlock, scribbles: Map<String, Scribble>) {
+    val bare = block is EssayBlock.Other || (block is EssayBlock.Paragraph && block.color == NotionColor.Default)
+    val shape = when (block) {
+        is EssayBlock.Photo -> RoundedCornerShape(24.dp)
+        is EssayBlock.SyncedScribble -> scribbles[block.scribbleId]?.let { scribbleShape(it) } ?: RoundedCornerShape(16.dp)
+        is EssayBlock.Attachment -> RoundedCornerShape(20.dp)
+        else -> RoundedCornerShape(18.dp)
+    }
+    val grow = if (bare) 10.dp else 0.dp
+    Box(
+        Modifier
+            .matchParentSize()
+            .layout { measurable, constraints ->
+                val by = grow.roundToPx()
+                val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth + by * 2, constraints.maxHeight + by * 2))
+                layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(-by, -by) }
+            }
+            .shadow(8.dp, shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest, shape),
+    )
+}
 
 @Composable
 private fun TextBlock(block: EssayBlock.Paragraph, number: Int, modifier: Modifier, opening: Boolean = false, onText: (String) -> Unit) {
