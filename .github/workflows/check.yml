@@ -21,6 +21,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The version number is the number of commits (app/build.gradle.kts).
+          fetch-depth: 0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

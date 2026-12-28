@@ -4,6 +4,15 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// Every build has its own number, as in Sheaf: how many commits led to it. Android then refuses to put an older
+// build over a newer one, whose Room database it could not open. Null outside a git checkout (a source zip);
+// a shallow clone would count only what it has, so CI checks out the full history.
+val commitCount: Int? =
+    if (!rootProject.file(".git").exists()) null
+    else runCatching {
+        providers.exec { commandLine("git", "-C", rootDir.path, "rev-list", "--count", "HEAD") }.standardOutput.asText.get().trim().toInt()
+    }.getOrNull()
+
 android {
     namespace = "dev.chenwuyi.leaf"
     compileSdk = 36
@@ -12,8 +21,8 @@ android {
         applicationId = "dev.chenwuyi.leaf"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = commitCount ?: 1
+        versionName = if (commitCount == null) "0.1.0" else "0.1.0 ($commitCount)"
         // The commit the APK was built from, shown in 设置 › 关于 so a bug report can name the exact build.
         buildConfigField("String", "GIT_HASH", "\"${gitHash()}\"")
     }
