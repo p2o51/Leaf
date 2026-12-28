@@ -116,6 +116,17 @@ public struct DeskPage: Sendable {
         return DeskWrite(title: newTitle == title ? nil : newTitle, blocks: blocks, base: base, gone: gone, origins: marks)
     }
 
+    /// Where a position in [old] is in [new]: news that came in above the cursor must not leave it, and the
+    /// next words, in another paragraph.
+    public static func carry(_ position: Int, from old: String, to new: String) -> Int {
+        let a = old.u16
+        let b = new.u16
+        let (p, s) = DeskOrigins.commonEnds(a, b)
+        if position <= p { return position }
+        if position >= a.count - s { return min(b.count, max(p, position + b.count - a.count)) }
+        return min(position, b.count - s)
+    }
+
     /// Whether the store holds the same words. Where a block lives in Notion (its id, a freshly signed URL)
     /// is not news for the writer.
     public func shows(title: String, blocks other: [Block]) -> Bool {

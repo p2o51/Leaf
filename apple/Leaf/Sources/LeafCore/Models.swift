@@ -169,6 +169,14 @@ public struct OutboxOp: Codable, Equatable, Sendable {
     }
 }
 
+/// What happens to changes that never reached the old database when Leaf moves to another one.
+public enum Unsent: Equatable, Sendable {
+    /// They are created in the new database.
+    case carry
+    /// They are dropped, as long as there are no more of them than the person was told.
+    case discard(Int)
+}
+
 public extension Date {
     var millis: Int64 { Int64((timeIntervalSince1970 * 1000).rounded()) }
 }

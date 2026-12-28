@@ -108,6 +108,16 @@ final class DeskPageTests: XCTestCase {
     }
 }
 
+extension DeskPageTests {
+    func test_should_keepTheCursorAtItsWords_when_newsComesInAboveIt() {
+        let old = "题\n\n一\n\n二二", new = "题\n\n一，又写了很多\n\n二二"
+        XCTAssertEqual(new.utf16.count - 1, DeskPage.carry(old.utf16.count - 1, from: old, to: new))
+        XCTAssertEqual(2, DeskPage.carry(2, from: old, to: new))
+        XCTAssertEqual(1, DeskPage.carry(1, from: old, to: old + "\n\n三"))
+        XCTAssertEqual(2, DeskPage.carry(5, from: "一二三四五", to: "一二"))
+    }
+}
+
 private extension Block {
     func with(id: String) -> Block { var b = self; b.id = id; return b }
 }

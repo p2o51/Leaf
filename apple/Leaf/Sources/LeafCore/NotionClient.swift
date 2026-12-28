@@ -9,7 +9,7 @@ public enum NotionFailure: String, Error, Sendable {
     /// What to tell the person. Never includes the token or a request body.
     public var message: String {
         switch self {
-        case .unauthorized: return "Notion 不再认这个连接，请重新连接"
+        case .unauthorized: return "Notion 不再认这个登录，请在设置里重新登录，没传完的会接着传"
         case .forbidden, .notFound: return "Leaf 看不到这个页面：在 Notion 里把数据库分享给你的集成"
         case .invalidInput: return "Notion 拒绝了这次修改"
         case .rateLimited, .unavailable: return "Notion 暂时连不上，稍后会自动重试"
@@ -56,7 +56,7 @@ public struct URLSessionTransport: NotionTransport {
 /// 350 ms apart (Notion allows about three a second) and 429 / 5xx are retried with Retry-After or backoff.
 public actor NotionClient {
     public static let apiVersion = "2026-03-11"
-    static let maxRetries = 4
+    public static let maxRetries = 4
 
     let transport: NotionTransport
     let base: URL
@@ -73,8 +73,8 @@ public actor NotionClient {
         self.backoffMillis = backoffMillis
     }
 
-    public func get(_ token: String, _ path: String, query: [String: String?] = [:]) async throws -> JSON {
-        try await call(token, "GET", path, nil, query)
+    public func get(_ token: String, _ path: String, query: [String: String?] = [:], retries: Int = maxRetries) async throws -> JSON {
+        try await call(token, "GET", path, nil, query, retries: retries)
     }
 
     /// [creates]: the request makes something new, so it is not repeated when Notion may already have done it.
@@ -101,7 +101,7 @@ public actor NotionClient {
         if wait > 0 { try await Task.sleep(nanoseconds: wait * 1_000_000) }
     }
 
-    private func call(_ token: String, _ method: String, _ path: String, _ body: JSON?, _ query: [String: String?], creates: Bool = false) async throws -> JSON {
+    private func call(_ token: String, _ method: String, _ path: String, _ body: JSON?, _ query: [String: String?], creates: Bool = false, retries: Int = maxRetries) async throws -> JSON {
         let clean = token.trimmingCharacters(in: .whitespaces)
         if clean.isEmpty || clean.contains("\n") || clean.contains("\r") { throw NotionFailure.unauthorized }
         var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
@@ -119,14 +119,14 @@ public actor NotionClient {
         } else if method == "POST" || method == "PATCH" {
             request.httpBody = Data()
         }
-        for attempt in 0...Self.maxRetries {
+        for attempt in 0...retries {
             try await takeSlot()
             let answer: (Int, Int?, Data)
             do {
                 answer = try await transport.send(request)
             } catch {
                 try Task.checkCancellation()
-                if creates || attempt == Self.maxRetries { throw NotionFailure.unavailable }
+                if creates || attempt == retries { throw NotionFailure.unavailable }
                 try await Task.sleep(nanoseconds: backoff(attempt) * 1_000_000)
                 continue
             }
@@ -136,7 +136,7 @@ public actor NotionClient {
                 return json
             }
             let retryable = [429, 529].contains(status) || !creates && [500, 502, 503, 504].contains(status)
-            if !retryable || attempt == Self.maxRetries { throw NotionFailure.from(status: status) }
+            if !retryable || attempt == retries { throw NotionFailure.from(status: status) }
             let wait = retryAfter.flatMap { (0...600).contains($0) ? UInt64($0) * 1000 : nil } ?? backoff(attempt)
             try await Task.sleep(nanoseconds: wait * 1_000_000)
         }
@@ -244,14 +244,14 @@ public struct LeafNotion: Sendable {
         return ["page_id", "block_id", "workspace"].contains(type) ? .elsewhere : .here
     }
 
-    public func children(_ token: String, _ blockId: String, limit: Int? = nil) async throws -> [JSON] {
+    public func children(_ token: String, _ blockId: String, limit: Int? = nil, retries: Int = NotionClient.maxRetries) async throws -> [JSON] {
         if let limit {
             let page = try await client.get(token, "blocks/\(blockId)/children", query: ["page_size": String(min(max(limit, 1), 100))])
             guard let results = page["results"] as? [JSON] else { throw NotionFailure.invalidResponse }
             return results
         }
         return try await paginate { cursor in
-            try await client.get(token, "blocks/\(blockId)/children", query: ["page_size": "100", "start_cursor": cursor])
+            try await client.get(token, "blocks/\(blockId)/children", query: ["page_size": "100", "start_cursor": cursor], retries: retries)
         }
     }
 
@@ -259,8 +259,9 @@ public struct LeafNotion: Sendable {
         try await children(token, wallPageId).compactMap(NotionJSON.wallScribble)
     }
 
-    public func essayBody(_ token: String, _ pageId: String) async throws -> [RemoteBlock] {
-        try await children(token, pageId).compactMap(NotionJSON.bodyBlock)
+    /// [retries]: few when somebody is waiting to see the essay.
+    public func essayBody(_ token: String, _ pageId: String, retries: Int = NotionClient.maxRetries) async throws -> [RemoteBlock] {
+        try await children(token, pageId, retries: retries).compactMap(NotionJSON.bodyBlock)
     }
 
     /// Appends blocks; returns the created block ids in order.

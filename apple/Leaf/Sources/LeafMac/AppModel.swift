@@ -56,6 +56,7 @@ final class AppModel: ObservableObject {
     let sync: SyncEngine
     let notion = LeafNotion()
     let desk: DeskSettings
+    let credentials = StoredCredentials(vault: Keychain())
 
     @Published private(set) var essays: [EssayMeta] = []
     @Published private(set) var scribbles: [Scribble] = []
@@ -88,7 +89,7 @@ final class AppModel: ObservableObject {
             store = Store(dir: support)
             desk = DeskSettings()
         }
-        sync = SyncEngine(store: store, notion: notion, credentials: KeychainCredentials())
+        sync = SyncEngine(store: store, notion: notion, credentials: credentials)
         Task {
             await store.observe { [weak self] in Task { @MainActor in await self?.reload() } }
             await sync.observe { [weak self] s in Task { @MainActor in self?.status = s } }
@@ -224,8 +225,8 @@ final class AppModel: ObservableObject {
     // ---- connecting ----
 
     func connect(credential: NotionCredential, workspace: String, picked: DataSourceInfo) async throws {
-        let c = try await SyncEngine.connection(notion, token: credential.accessToken, workspace: workspace, picked: picked)
-        guard Keychain.write(credential) else { throw NotionFailure.unauthorized }
+        let c = try await SyncEngine.connection(notion, token: credential.accessToken, workspace: workspace, picked: picked, current: connection)
+        guard await credentials.replace(with: credential) else { throw NotionFailure.unauthorized }
         selected = nil
         await store.connect(c)
         await runSync()
@@ -233,9 +234,9 @@ final class AppModel: ObservableObject {
 
     func disconnect() {
         Task {
-            Keychain.clear()
+            guard await store.disconnect() == 0 else { return }
+            await credentials.clear()
             selected = nil
-            await store.disconnect()
         }
     }
 }

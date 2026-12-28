@@ -1,13 +1,5 @@
 import Foundation
 
-/// Where the sync engine gets its token, and a fresh one after Notion answers 401 (OAuth refresh).
-/// The Mac app backs it with the Keychain; nothing in LeafCore keeps a secret.
-public protocol Credentials: Sendable {
-    func token() async -> String?
-    /// A token to retry with after [stale] was turned down, or nil (pasted tokens can't be refreshed).
-    func refreshed(stale: String) async -> String?
-}
-
 public enum SyncStatus: Equatable, Sendable {
     case idle
     case running
@@ -100,7 +92,7 @@ public actor SyncEngine {
         do {
             return try await body(token)
         } catch NotionFailure.unauthorized {
-            guard let fresh = await credentials.refreshed(stale: token) else { throw NotionFailure.unauthorized }
+            guard let fresh = try await credentials.refreshed(stale: token) else { throw NotionFailure.unauthorized }
             return try await body(fresh)
         }
     }
@@ -383,7 +375,7 @@ public actor SyncEngine {
         if meta.bodyLoaded && !again { return }
         if await store.waits(essayId) { return }
         let waiting = await store.pendingTargets()
-        guard let remote = try? await withToken({ try await notion.essayBody($0, page) }) else { return }
+        guard let remote = try? await withToken({ try await notion.essayBody($0, page, retries: 1) }) else { return }
         // Blocks already known keep their local id, so an edit made from the old list still lands on them.
         let known = Dictionary(before.compactMap { b in b.notionId.map { ($0, b.id) } }, uniquingKeysWith: { a, _ in a })
         // A block deleted here whose deleteBlock hasn't gone out is still in Notion; its op targets the
@@ -403,12 +395,15 @@ public actor SyncEngine {
     }
 
     /// Step 2: add missing fields, find the 涂鸦墙 row (or create it). The caller saves the credential,
-    /// then hands the result to [Store.connect] and runs a sync.
-    public static func connection(_ notion: LeafNotion, token: String, workspace: String, picked: DataSourceInfo) async throws -> Connection {
+    /// then hands the result to [Store.connect] and runs a sync. Signing in again to [current]'s database
+    /// stays on its wall: against another one, every line here would look deleted.
+    public static func connection(_ notion: LeafNotion, token: String, workspace: String, picked: DataSourceInfo, current: Connection? = nil) async throws -> Connection {
         let source = try await notion.ensureSchema(token, try await notion.dataSource(token, picked.id))
         guard let title = source.titleProperty else { throw NotionFailure.invalidResponse }
         let wall: String
-        if let found = try await notion.rows(token, dataSourceId: source.id, titleProperty: title).filter(\.isWall).min(by: { $0.editedAt < $1.editedAt }) {
+        let rows = try await notion.rows(token, dataSourceId: source.id, titleProperty: title)
+        let mine = rows.first { current?.dataSourceId == source.id && $0.pageId == current?.wallPageId }
+        if let found = mine ?? rows.filter(\.isWall).min(by: { $0.editedAt < $1.editedAt }) {
             wall = found.pageId
         } else {
             wall = try await notion.createPage(token, dataSourceId: source.id, titleProperty: title, title: LeafSchema.wallTitle, type: LeafSchema.typeWall)

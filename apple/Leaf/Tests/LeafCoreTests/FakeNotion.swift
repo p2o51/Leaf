@@ -226,5 +226,5 @@ final class FakeNotion: NotionTransport, @unchecked Sendable {
 
 struct FixedCredentials: Credentials {
     func token() async -> String? { "ntn_test" }
-    func refreshed(stale: String) async -> String? { nil }
+    func refreshed(stale: String) async throws -> String? { nil }
 }

@@ -6,9 +6,9 @@ import Foundation
 /// Plain JSON files under one folder (index.json, bodies/<id>.json, origins/<id>.txt), written
 /// atomically, the index (with the queue) always before the bodies: a crash in between leaves at worst an
 /// op with nothing to send, never words nobody will send. A file that can't be read is moved into
-/// broken-<time>/ rather than written over, see [recover]. Leaf's library is hundreds of essays, not millions, and files keep the store free of
-/// dependencies and readable when something goes wrong. An actor, so every read-check-write (like
-/// [replaceBodyIfUnchanged]) is one step that typing can't slip into.
+/// broken-<time>/ rather than written over, see [recover]. Leaf's library is hundreds of essays, not
+/// millions, and files keep the store free of dependencies and readable when something goes wrong. An
+/// actor, so every read-check-write (like [replaceBodyIfUnchanged]) is one step typing can't slip into.
 public actor Store {
     struct Index: Codable {
         var essays: [EssayMeta] = []
@@ -154,6 +154,12 @@ public actor Store {
 
     public func essay(_ id: String) -> EssayMeta? { index.essays.first { $0.id == id } }
 
+    /// An essay's title and blocks in one step, so a desk never shows one of them older than the other.
+    public func page(_ essayId: String) -> (title: String, blocks: [Block], bodyLoaded: Bool)? {
+        let list = blocks(essayId)
+        return essay(essayId).map { ($0.title, list, $0.bodyLoaded || $0.pageId == nil) }
+    }
+
     public func blocks(_ essayId: String) -> [Block] {
         if let cached = bodies[essayId] { return cached }
         let url = bodyURL(essayId)
@@ -211,6 +217,8 @@ public actor Store {
     /// Drops a new essay nobody wrote in, when its desk is left.
     public func discardIfUntouched(_ essayId: String) {
         guard let meta = essay(essayId), Self.untouched(meta), blocks(essayId).isEmpty else { return }
+        // Should a last word still arrive from its desk, the essay is back.
+        letGo[essayId] = (meta, [])
         index.essays.removeAll { $0.id == essayId }
         dropBody(essayId)
         changed()
@@ -326,6 +334,7 @@ public actor Store {
     }
 
     public func deleteEssay(_ essayId: String) {
+        letGo[essayId] = nil
         guard let meta = essay(essayId) else { return }
         index.essays.removeAll { $0.id == essayId }
         index.outbox.removeAll { $0.target == essayId && $0.kind == .saveEssay }
@@ -363,6 +372,7 @@ public actor Store {
     }
 
     public func saveOrigins(_ essayId: String, _ spans: [String: [OriginSpan]]) {
+        if essay(essayId) == nil { return }
         try? DeskOrigins.encode(spans).write(to: originsURL(essayId), atomically: true, encoding: .utf8)
     }
 
@@ -609,32 +619,89 @@ public actor Store {
         return true
     }
 
-    /// Points the library at a database. Rows from an earlier connection go; essays written here before
-    /// any connection stay and are queued, so nothing written offline is lost.
-    public func connect(_ connection: Connection) {
-        let mine = index.essays.filter { $0.pageId == nil }
-        let notes = index.scribbles.filter { $0.notionId == nil }
-        for meta in index.essays where meta.pageId != nil { dropBody(meta.id) }
-        index = Index(connection: connection)
-        index.essays = mine
-        index.scribbles = notes
-        for note in notes { queue(.saveScribble, note.id) }
-        for meta in mine {
-            queue(.saveEssay, meta.id)
-            for block in blocks(meta.id) {
-                var list = blocks(meta.id)
-                if let i = list.firstIndex(where: { $0.id == block.id }) { list[i].notionId = nil; setBlocks(meta.id, list) }
-                queue(.saveBlock, block.id)
+    /// How many essays, wall lines and deletions Notion does not have yet.
+    public func unsentCount() -> Int {
+        let holders = Dictionary(index.outbox.isEmpty ? [] : index.essays.flatMap { e in blocks(e.id).map { ($0.id, e.id) } }, uniquingKeysWith: { a, _ in a })
+        return Set(index.outbox.compactMap { op in
+            switch op.kind {
+            case .saveBlock: return holders[op.target]
+            case .saveEssay: return essay(op.target)?.id
+            case .saveScribble: return scribble(op.target)?.id
+            case .deleteBlock, .deleteEssay: return op.target
             }
-        }
-        changed()
+        }).count
     }
 
-    /// Forgets the connection and every local copy; Notion keeps everything.
-    public func disconnect() {
-        for meta in index.essays { dropBody(meta.id) }
-        index = Index()
+    /// Points the library at a database. Signing in again to the one it has keeps everything here, and what
+    /// waits goes on waiting. Connecting for the first time queues what was written before. Moving to
+    /// another database drops the old one's copy; changes that never reached it need the person's word
+    /// first ([unsent]). Returns 0 once connected, or how many changes that is about, with nothing changed.
+    @discardableResult
+    public func connect(_ connection: Connection, unsent: Unsent? = nil) -> Int {
+        let old = index.connection
+        if old?.dataSourceId == connection.dataSourceId {
+            index.connection = connection
+            changed()
+            return 0
+        }
+        if old == nil {
+            index.connection = connection
+            for note in index.scribbles where note.notionId == nil { queue(.saveScribble, note.id) }
+            for meta in index.essays where meta.pageId == nil && !Self.untouched(meta) { queueWhole(meta.id) }
+            changed()
+            return 0
+        }
+        if unsent != .carry {
+            var agreed = 0
+            if case .discard(let count) = unsent { agreed = count }
+            let count = unsentCount()
+            if count > agreed { return count }
+        }
+        let waiting = pendingTargets()
+        let notes = unsent == .carry ? index.scribbles.filter { waiting.contains($0.id) } : []
+        let essays = unsent == .carry ? index.essays.filter { waits($0.id) } : []
+        let before = index.essays
+        var next = Index(connection: connection)
+        next.nextSeq = index.nextSeq
+        // Old page and block ids mean nothing in the new database. The bodies go into new files under new
+        // ids, so that dying halfway leaves either the old library or the new one, never a mix.
+        next.scribbles = notes.map { var s = $0; s.notionId = nil; s.sent = nil; return s }
+        var moved: [String: [Block]] = [:]
+        var spans: [String: [String: [OriginSpan]]] = [:]
+        for var meta in essays {
+            let list = blocks(meta.id).map { var b = $0; b.notionId = nil; b.sent = nil; return b }
+            let marks = origins(meta.id)
+            meta.id = newId()
+            spans[meta.id] = marks
+            meta.pageId = nil
+            meta.sent = nil
+            meta.bodyLoaded = true
+            moved[meta.id] = list
+            next.essays.append(meta)
+        }
+        index = next
+        letGo = [:]
+        for (id, list) in moved { setBlocks(id, list) }
+        for note in index.scribbles { queue(.saveScribble, note.id) }
+        for meta in index.essays { queueWhole(meta.id) }
         changed()
+        for (id, marks) in spans where !marks.isEmpty { saveOrigins(id, marks) }
+        for meta in before { dropBody(meta.id) }
+        return 0
+    }
+
+    /// Forgets the connection and every local copy; Notion keeps everything. When more than [confirmed]
+    /// unsent changes would go with them it does nothing and returns how many there are.
+    @discardableResult
+    public func disconnect(confirmed: Int = 0) -> Int {
+        let count = unsentCount()
+        if count > confirmed { return count }
+        let before = index.essays
+        index = Index(nextSeq: index.nextSeq)
+        letGo = [:]
+        changed()
+        for meta in before { dropBody(meta.id) }
+        return 0
     }
 
     static func preview(_ blocks: [Block]) -> String {
