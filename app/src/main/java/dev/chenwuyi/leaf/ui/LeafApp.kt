@@ -422,8 +422,10 @@ private fun Panes(
             AnimatedContent(
                 targetState = editor,
                 transitionSpec = {
-                    if (targetState != null) slideInHorizontally(LeafMotion.expressive()) { it } togetherWith fadeOut()
-                    else fadeIn() togetherWith slideOutHorizontally(LeafMotion.tool()) { it }
+                    // The page stays above the list both ways: the list, fading in over a page still sliding
+                    // away, laid its cards across the page's text.
+                    if (targetState != null) (slideInHorizontally(LeafMotion.expressive()) { it } togetherWith fadeOut()).apply { targetContentZIndex = 1f }
+                    else (fadeIn() togetherWith slideOutHorizontally(LeafMotion.tool()) { it }).apply { targetContentZIndex = 0f }
                 },
                 contentKey = { it != null },
                 label = "editor",
