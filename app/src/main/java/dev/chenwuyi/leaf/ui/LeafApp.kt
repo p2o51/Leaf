@@ -112,7 +112,16 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopComm
     // Once a database is picked, settings has nothing more to say: home takes over with its loading page.
     // A connect that fails brings settings back, where the error is.
     LaunchedEffect(connectPhase) { if (connectPhase != ConnectPhase.Idle) settingsOpen = false }
-    LaunchedEffect(connectStep) { if ((connectStep as? ConnectStep.Pick)?.error != null) settingsOpen = true }
+    LaunchedEffect(connectStep) {
+        // The browser can come back to a Leaf that was started afresh, on home: say there why it did not work.
+        val error = when (val s = connectStep) {
+            is ConnectStep.Token -> s.error
+            is ConnectStep.Pick -> s.error
+        }
+        if (error != null) settingsOpen = true
+    }
+    val question by settings.question.collectAsStateWithLifecycle()
+    LaunchedEffect(question) { if (question != null) settingsOpen = true }
     // The samples never show while Notion is loading, and an empty home while the first pull runs is a
     // loading page, not "还没有随笔".
     val loading = connectPhase == ConnectPhase.Preparing ||
@@ -176,6 +185,11 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopComm
         }
     }
 
+    val closeSettings = {
+        settingsOpen = false
+        settings.errorSeen()
+    }
+
     // The page that is drawn on top gets back first, so the handlers go from the bottom page up: the one
     // composed last wins. Pages follow the finger (predictive back); the menu and the sheet just close.
     // Lowest of all: with nothing else open, back on a filtered home goes back to everything.
@@ -188,7 +202,7 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopComm
     BackHandler(wall?.selecting == true && capture == null) { vm.stopSelecting() }
     BackHandler(menuOpen) { menuOpen = false }
     BackHandler(capture != null) { capture = null }
-    PagePredictiveBack(settingsOpen, settingsBack) { settingsOpen = false }
+    PagePredictiveBack(settingsOpen, settingsBack, closeSettings)
 
     val openEssay = allEssays.firstOrNull { it.id == openId }
     // Keep the wall's last state while it animates away, so the chips have somewhere to fly from.
@@ -364,7 +378,7 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopComm
         )
         AnimatedVisibility(settingsOpen, enter = slideInHorizontally(LeafMotion.expressive()) { it }, exit = slideOutHorizontally(LeafMotion.tool()) { it }) {
             LaunchedEffect(Unit) { settingsBack.reset() }
-            SettingsScreen(settings, onClose = { settingsOpen = false }, Modifier.backPose(settingsBack))
+            SettingsScreen(settings, onClose = closeSettings, Modifier.backPose(settingsBack))
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 100.dp)) {
             Snackbar(it, shape = MaterialTheme.shapes.medium)

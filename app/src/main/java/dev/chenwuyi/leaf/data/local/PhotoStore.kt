@@ -62,11 +62,20 @@ class PhotoStore(context: Context, private val http: OkHttpClient = OkHttpClient
         }.getOrNull()
     }
 
-    fun delete(fileUri: String) {
-        Uri.parse(fileUri).path?.let(::File)?.takeIf { it.parentFile == dir }?.delete()
+    /**
+     * Removes stored photos nothing points at any more; returns how many. Only files older than a day go:
+     * a photo is on disk before the row that uses it. [inUse] is asked after the files are listed, and
+     * matched by file name, so a path written differently (a restored backup) still counts as in use.
+     */
+    suspend fun sweep(now: Long = System.currentTimeMillis(), inUse: suspend () -> Collection<String>?): Int = withContext(Dispatchers.IO) {
+        val old = dir.listFiles().orEmpty().filter { it.isFile && it.lastModified() > 0 && now - it.lastModified() > KeepMillis }
+        if (old.isEmpty()) return@withContext 0
+        val names = (inUse() ?: return@withContext 0).map { it.substringAfterLast('/') }.toSet()
+        old.count { it.name !in names && it.delete() }
     }
 
     private companion object {
         const val MaxEdge = 2400
+        const val KeepMillis = 24L * 60 * 60 * 1000
     }
 }

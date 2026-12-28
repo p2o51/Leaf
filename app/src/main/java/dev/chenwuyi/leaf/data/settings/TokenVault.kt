@@ -6,8 +6,11 @@ import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import java.io.File
 import java.io.IOException
+import java.security.GeneralSecurityException
+import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -26,7 +29,7 @@ class KeystoreTokenVault(
     context: Context,
     folder: String = "notion_credentials",
     private val alias: String = "leaf_notion_credentials_v1",
-    private val unavailableMessage: String = "连接凭据不可用，请重新连接 Notion",
+    private val unavailableMessage: String = "登录信息读不出来，请重新登录",
 ) : TokenVault {
     private val directory = File(context.applicationContext.noBackupFilesDir, folder)
 
@@ -34,7 +37,15 @@ class KeystoreTokenVault(
     override fun write(accountId: String, token: String) {
         require(token.isNotBlank() && token.length <= 4096)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
+        } catch (broken: GeneralSecurityException) {
+            // A key that cannot encrypt cannot decrypt either, so nothing saved under it is readable any
+            // more. Without a new one, signing in again could never be saved.
+            if (broken !is InvalidKeyException && broken !is UnrecoverableKeyException) throw broken
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias)
+            cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
+        }
         cipher.updateAAD(accountId.toByteArray(Charsets.UTF_8))
         val bytes = token.toByteArray(Charsets.UTF_8)
         val encrypted = try { require(bytes.size <= 4096); cipher.doFinal(bytes) } finally { bytes.fill(0) }

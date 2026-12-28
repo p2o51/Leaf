@@ -15,13 +15,17 @@ import dev.chenwuyi.leaf.data.settings.MemoryAppearanceStore
 import dev.chenwuyi.leaf.data.settings.MemorySpeechKeyStore
 import dev.chenwuyi.leaf.data.settings.SpeechKeyStore
 import dev.chenwuyi.leaf.data.sync.ConnectPhase
+import dev.chenwuyi.leaf.data.sync.CredentialNotSaved
 import dev.chenwuyi.leaf.data.sync.NotionSetup
 import dev.chenwuyi.leaf.data.sync.SyncStatus
+import dev.chenwuyi.leaf.data.sync.Unsent
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -30,6 +34,14 @@ import kotlinx.coroutines.withContext
 sealed interface ConnectStep {
     data class Token(val busy: Boolean = false, val error: String? = null) : ConnectStep
     data class Pick(val credential: NotionCredential, val workspace: String, val sources: List<DataSourceInfo>, val busy: Boolean = false, val error: String? = null) : ConnectStep
+}
+
+/** A decision about changes Notion does not have yet; [count] scribbles and essays are at stake. */
+sealed interface UnsentQuestion {
+    val count: Int
+    data class Disconnect(override val count: Int) : UnsentQuestion
+    /** Moving to [to] while changes for [from] are still here. */
+    data class Move(override val count: Int, val from: String, val to: DataSourceInfo) : UnsentQuestion
 }
 
 class SettingsViewModel(
@@ -44,6 +56,12 @@ class SettingsViewModel(
 ) : ViewModel() {
     private val stepState = MutableStateFlow<ConnectStep>(ConnectStep.Token())
     val step: StateFlow<ConnectStep> = stepState.asStateFlow()
+
+    /** How many scribbles and essays have changes Notion does not have. */
+    val unsent: StateFlow<Int> = setup.unsent.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    private val questionState = MutableStateFlow<UnsentQuestion?>(null)
+    val question: StateFlow<UnsentQuestion?> = questionState.asStateFlow()
 
     /** A connect under way; home shows its loading page instead of the samples while it runs. */
     val connectPhase: StateFlow<ConnectPhase> = setup.phase
@@ -137,19 +155,32 @@ class SettingsViewModel(
         }
     }
 
-    /** One database shared with Leaf leaves nothing to pick: signing in goes straight on to loading it. */
+    /**
+     * Signing in again goes straight back to the database Leaf already uses, and one database shared with
+     * Leaf leaves nothing to pick either.
+     */
     private fun pickTheOnlyOne() {
         val pick = stepState.value as? ConnectStep.Pick ?: return
-        pick.sources.singleOrNull()?.let(::connect)
+        val same = pick.sources.firstOrNull { it.id == connection.value?.dataSourceId }
+        (same ?: pick.sources.singleOrNull())?.let { connect(it) }
     }
 
-    fun connect(source: DataSourceInfo) {
+    fun connect(source: DataSourceInfo, unsent: Unsent? = null) {
         val pick = stepState.value as? ConnectStep.Pick ?: return
         stepState.value = pick.copy(busy = true, error = null)
         viewModelScope.launch {
             try {
-                setup.connect(pick.credential, pick.workspace, source)
-                stepState.value = ConnectStep.Token()
+                val undecided = setup.connect(pick.credential, pick.workspace, source, unsent)
+                if (undecided > 0) {
+                    stepState.value = pick
+                    questionState.value = UnsentQuestion.Move(undecided, connection.value?.databaseName.orEmpty(), source)
+                } else {
+                    stepState.value = ConnectStep.Token()
+                    // That first sync was not WorkManager's, so nothing would try it again by itself.
+                    if (status.value is SyncStatus.Waiting) syncNow()
+                }
+            } catch (_: CredentialNotSaved) {
+                stepState.update { pick.copy(busy = false, error = "登录信息没存上，再试一次") }
             } catch (failure: NotionException) {
                 stepState.update { pick.copy(busy = false, error = failure.userMessage) }
             } catch (_: IOException) {
@@ -160,21 +191,45 @@ class SettingsViewModel(
 
     fun back() { stepState.value = ConnectStep.Token() }
 
-    fun sync() = syncNow()
-
-    fun disconnect() {
-        viewModelScope.launch {
-            setup.disconnect()
-            afterDisconnect()
+    /** Settings was closed: an error already seen must not open it again when the screen is rebuilt. */
+    fun errorSeen() = stepState.update { s ->
+        when (s) {
+            is ConnectStep.Token -> s.copy(error = null)
+            is ConnectStep.Pick -> s.copy(error = null)
         }
     }
+
+    fun sync() = syncNow()
+
+    /** Asks first when changes would be lost; [confirmed] is how many the person has agreed to lose. */
+    fun disconnect(confirmed: Int = 0) {
+        questionState.value = null
+        viewModelScope.launch {
+            val left = setup.disconnect(confirmed)
+            if (left > 0) {
+                questionState.value = UnsentQuestion.Disconnect(left)
+            } else {
+                stepState.value = ConnectStep.Token()
+                afterDisconnect()
+            }
+        }
+    }
+
+    fun move(to: DataSourceInfo, unsent: Unsent) {
+        questionState.value = null
+        connect(to, unsent)
+    }
+
+    /** 取消: everything stays as it is. */
+    fun keepAsIs() { questionState.value = null }
 }
 
-/** One line for the editor's top bar and the settings page. */
-fun syncLine(connection: Connection?, status: SyncStatus): String = when {
+/** One line for the settings page. */
+fun syncLine(connection: Connection?, status: SyncStatus, unsent: Int = 0): String = when {
     connection == null -> "示例数据，还没连 Notion"
     status is SyncStatus.Running -> "同步中…"
     status is SyncStatus.Waiting -> status.message
     status is SyncStatus.NeedsAttention -> status.message
+    unsent > 0 -> "等待同步"
     else -> "已同步到 Notion"
 }

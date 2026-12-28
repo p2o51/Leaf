@@ -76,6 +76,7 @@ dependencies {
     testImplementation(libs.okhttp.mockwebserver)
     // Finds popup windows (menus) the way the probe cannot.
     testImplementation(libs.compose.ui.test.junit4)
+    testImplementation(libs.work.testing)
 }
 
 fun gitHash(): String =

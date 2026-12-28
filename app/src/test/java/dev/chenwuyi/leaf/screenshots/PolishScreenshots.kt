@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
@@ -18,6 +19,8 @@ import dev.chenwuyi.leaf.data.Picture
 import dev.chenwuyi.leaf.data.SampleArt
 import dev.chenwuyi.leaf.data.SampleData
 import dev.chenwuyi.leaf.data.local.LeafDatabase
+import dev.chenwuyi.leaf.data.notion.DataSourceInfo
+import dev.chenwuyi.leaf.data.notion.HttpNotionOAuthRelay
 import dev.chenwuyi.leaf.data.notion.LeafNotion
 import dev.chenwuyi.leaf.data.settings.Appearance
 import dev.chenwuyi.leaf.data.settings.Connection
@@ -34,6 +37,8 @@ import dev.chenwuyi.leaf.ui.essay.EssayEditor
 import dev.chenwuyi.leaf.ui.home.HomePane
 import dev.chenwuyi.leaf.ui.settings.SettingsScreen
 import dev.chenwuyi.leaf.ui.settings.SettingsViewModel
+import dev.chenwuyi.leaf.ui.settings.UnsentDialog
+import dev.chenwuyi.leaf.ui.settings.UnsentQuestion
 import dev.chenwuyi.leaf.ui.theme.LeafTheme
 import java.io.File
 import java.time.Instant
@@ -45,6 +50,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 /**
  * Pictures of the 2026-10-25 polish for review: the essay page as a magazine page (cover under the
@@ -123,26 +129,63 @@ class PolishScreenshots {
         }
     }
 
+    // The dead credential, and the two questions about unsent changes: light, dark and at 200% text.
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xhdpi")
+    fun sign_in_again() = shoot("keep-1-sign-in-again") { settingsPage(Dead) }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-night-xhdpi")
+    fun sign_in_again_dark() = shoot("keep-2-sign-in-again-dark") { settingsPage(Dead) }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xhdpi", fontScale = 2f)
+    fun sign_in_again_large() = shoot("keep-3-sign-in-again-large") { settingsPage(Dead) }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xhdpi")
+    fun ask_before_moving() = shootDialog("keep-4-ask-moving") { question(move) }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-night-xhdpi")
+    fun ask_before_moving_dark() = shootDialog("keep-5-ask-moving-dark") { question(move) }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xhdpi", fontScale = 2f)
+    fun ask_before_moving_large() = shootDialog("keep-6-ask-moving-large") { question(move) }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xhdpi", fontScale = 2f)
+    fun ask_before_disconnecting_large() = shootDialog("keep-7-ask-disconnect-large") { question(UnsentQuestion.Disconnect(3)) }
+
+    private val move = UnsentQuestion.Move(3, "随笔库", DataSourceInfo("ds2", "新的随笔库", emptyList()))
+
+    @Composable
+    private fun question(question: UnsentQuestion) = LeafTheme {
+        val vm = remember { settingsViewModel(SyncStatus.Idle) }
+        UnsentDialog(question, vm)
+    }
+
     @Composable
     private fun editor(e: Essay, start: EditorStart = EditorStart(), font: ReadingFont = ReadingFont.Serif) = LeafTheme(font = font) {
         EssayEditor(e, SampleData.scribbles, EditorSync(connected = true, status = SyncStatus.Idle), {}, {}, {}, start = start)
     }
 
     @Composable
-    private fun settingsPage() = LeafTheme {
-        val vm = remember { settingsViewModel() }
+    private fun settingsPage(status: SyncStatus = SyncStatus.Idle) = LeafTheme {
+        val vm = remember { settingsViewModel(status) }
         SettingsScreen(vm, onClose = {})
     }
 
-    private fun settingsViewModel(): SettingsViewModel {
+    private fun settingsViewModel(status: SyncStatus): SettingsViewModel {
         val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), LeafDatabase::class.java).allowMainThreadQueries().build()
         val store = MemoryConnectionStore(Connection("51 的工作区", "ds", "随笔库", "Name", "wall"), "dev-local-not-secret")
         val notion = LeafNotion()
         val engine = SyncEngine(db.dao(), notion, store)
         return SettingsViewModel(
-            setup = NotionSetup(notion, store, db.dao(), engine),
+            setup = NotionSetup(notion, store, db.dao(), engine, HttpNotionOAuthRelay()),
             connection = store.connection,
-            status = MutableStateFlow(SyncStatus.Idle),
+            status = MutableStateFlow(status),
             syncNow = {},
             afterDisconnect = {},
             speechKey = MemorySpeechKeyStore("sk_dev_local_not_secret_0000"),
@@ -153,11 +196,28 @@ class PolishScreenshots {
     private fun shoot(name: String, content: @Composable () -> Unit) {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         activity.setContent { content() }
-        repeat(5) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(400)) }
-        val view = activity.window.decorView
+        settle()
+        save(name, activity.window.decorView)
+    }
+
+    /** A dialog is a window of its own, so it is drawn from there. */
+    private fun shootDialog(name: String, content: @Composable () -> Unit) {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent { content() }
+        settle()
+        save(name, ShadowDialog.getLatestDialog().window!!.decorView)
+    }
+
+    private fun settle() = repeat(5) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(400)) }
+
+    private fun save(name: String, view: View) {
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bitmap))
         val dir = File("build/screenshots").apply { mkdirs() }
         File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private companion object {
+        val Dead = SyncStatus.NeedsAttention("Notion 不再认这个连接，请重新登录", signIn = true)
     }
 }

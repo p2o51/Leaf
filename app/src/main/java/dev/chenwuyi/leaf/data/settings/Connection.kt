@@ -20,6 +20,8 @@ interface ConnectionStore {
     /** Null when there is none, or when it can no longer be read (restored backup, broken key). */
     fun credential(): NotionCredential?
     fun save(connection: Connection, credential: NotionCredential)
+    /** Stores just the credential, the one step of connecting that can fail, before anything else changes. */
+    fun saveCredential(credential: NotionCredential)
     /**
      * A refresh rotated the OAuth pair: swap what the vault holds, but only while it still holds [stale].
      * A disconnect or a new sign-in during the refresh wins; false then, and nothing is written.
@@ -46,22 +48,26 @@ class PrefsConnectionStore(context: Context, private val vault: KeystoreTokenVau
     }
 
     @Synchronized
+    override fun saveCredential(credential: NotionCredential) = vault.write(ACCOUNT, credential.encode())
+
+    @Synchronized
     override fun save(connection: Connection, credential: NotionCredential) {
-        vault.write(ACCOUNT, credential.encode())
+        if (credential() != credential) saveCredential(credential)
         prefs.edit()
             .putString("workspace", connection.workspace)
             .putString("dataSourceId", connection.dataSourceId)
             .putString("databaseName", connection.databaseName)
             .putString("titleProperty", connection.titleProperty)
             .putString("wallPageId", connection.wallPageId)
-            .apply()
+            // On disk before the first sync: a new credential must never be left beside the old database.
+            .commit()
         state.value = connection
     }
 
     @Synchronized
     override fun clear() {
         vault.delete(ACCOUNT)
-        prefs.edit().clear().apply()
+        prefs.edit().clear().commit()
         state.value = null
     }
 
@@ -94,6 +100,7 @@ class MemoryConnectionStore(initial: Connection? = null, private var secret: Not
         secret = fresh
         return true
     }
+    @Synchronized override fun saveCredential(credential: NotionCredential) { secret = credential }
     @Synchronized override fun save(connection: Connection, credential: NotionCredential) { secret = credential; state.value = connection }
     @Synchronized override fun clear() { secret = null; state.value = null }
 }
