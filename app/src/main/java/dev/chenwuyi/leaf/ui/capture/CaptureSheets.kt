@@ -52,7 +52,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import dev.chenwuyi.leaf.R
 import dev.chenwuyi.leaf.data.NotionColor
@@ -211,13 +213,16 @@ private fun SheetDone() {
 
 @Composable
 private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: String?, onSave: (String, NotionColor, Picture?) -> Unit) {
-    var text by rememberSaveable(draft) { mutableStateOf(capture.initial) }
+    // Words that were put in (shared, spoken) leave the cursor after them, where writing goes on.
+    fun ending(words: String) = TextFieldValue(words, TextRange(words.length))
+    var field by rememberSaveable(draft, stateSaver = TextFieldValue.Saver) { mutableStateOf(ending(capture.initial)) }
+    val text = field.text
     var color by rememberSaveable(draft) { mutableStateOf(NotionColor.Default) }
     // Saved with the text, so a rotation does not add the same words again.
     var taken by rememberSaveable(draft) { mutableStateOf(capture.saved()) }
     if (taken != capture.saved()) {
         taken = capture.saved()
-        text = addLine(text, capture.initial)
+        field = ending(addLine(text, capture.initial))
     }
     val focus = remember { FocusRequester() }
     val photo = (capture as? Capture.Photo)?.picture
@@ -229,7 +234,7 @@ private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: S
     val heard = voice.state as? VoiceState.Heard
     LaunchedEffect(heard?.take) {
         if (heard != null) {
-            text = joinTranscript(text, heard.text)
+            field = ending(joinTranscript(field.text, heard.text))
             voice.taken()
         }
     }
@@ -277,8 +282,8 @@ private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: S
                 )
             }
             if (!(isVoice && !live.isNullOrEmpty())) BasicTextField(
-                text,
-                { text = it },
+                field,
+                { field = it },
                 Modifier.fillMaxWidth().focusRequester(focus),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),

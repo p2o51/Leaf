@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import dev.chenwuyi.leaf.data.voice.VoiceRecognizers
 import dev.chenwuyi.leaf.ui.capture.Capture
@@ -86,5 +87,12 @@ class CaptureDraftTest {
         share(null)
         share(Capture.Text("第二句"))
         assertEquals("第二句", field())
+    }
+
+    @Test
+    fun should_go_on_writing_after_the_shared_words_when_the_sheet_opens_with_them() {
+        open(Capture.Text("第一句"))
+        compose.onNode(hasSetTextAction()).performTextInput("，接着写")
+        assertEquals("第一句，接着写", field())
     }
 }
