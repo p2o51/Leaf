@@ -68,6 +68,45 @@ class EditorEditsTest {
     }
 
     @Test
+    fun should_keep_the_later_lines_blocks_when_a_break_is_put_in_or_taken_out_before_them() {
+        val e = essay(EssayBlock.Paragraph("a", "one"), EssayBlock.Paragraph("b", "two"), EssayBlock.Paragraph("c", "three"), EssayBlock.Paragraph("z", "end"))
+        val (split, ids) = EditorEdits.lines(e, listOf("a", "b", "c"), listOf("one", "t", "wo", "three"), at = 1, gone = 0, newId)
+        assertEquals(listOf("a", "b", "n1", "c"), ids)
+        assertEquals(listOf("one", "t", "wo", "three", "end"), split.blocks.map { (it as EssayBlock.Paragraph).text })
+        val (joined, left) = EditorEdits.lines(split, ids, listOf("onet", "wo", "three"), at = 0, gone = 1, newId)
+        assertEquals(listOf("a", "n1", "c"), left)
+        assertEquals(listOf("a", "n1", "c", "z"), joined.blocks.map { it.id })
+    }
+
+    @Test
+    fun should_join_the_words_to_the_block_before_when_backspace_is_at_the_start() {
+        val e = essay(EssayBlock.Paragraph("a", "早上", "heading_2"), EssayBlock.Paragraph("b", "路口"))
+        val (out, to, caret) = EditorEdits.joined(e, "b")!!
+        assertEquals(listOf(EssayBlock.Paragraph("a", "早上路口", "heading_2")), out.blocks)
+        assertEquals("a" to 2, to to caret)
+    }
+
+    @Test
+    fun should_find_the_nearest_text_for_the_cursor_when_an_empty_block_goes() {
+        val photo = EssayBlock.Photo("p", Picture.Local("file:///x.jpg"))
+        assertEquals("a" to 1, EditorEdits.joined(essay(EssayBlock.Paragraph("a", "一"), photo, EssayBlock.Paragraph("b", "")), "b")!!.let { it.to to it.caret })
+        assertEquals("a" to 0, EditorEdits.joined(essay(EssayBlock.Paragraph("b", ""), photo, EssayBlock.Paragraph("a", "一")), "b")!!.let { it.to to it.caret })
+        // No text left at all: the title takes the cursor.
+        assertNull(EditorEdits.joined(essay(EssayBlock.Paragraph("b", ""), photo), "b")!!.to)
+    }
+
+    @Test
+    fun should_join_nothing_when_words_or_what_notion_holds_would_be_lost() {
+        val fixed = EssayBlock.Paragraph("f", "格式", fixed = true)
+        val photo = EssayBlock.Photo("p", Picture.Local("file:///x.jpg"))
+        assertNull(EditorEdits.joined(essay(EssayBlock.Paragraph("a", "一")), "a"))
+        assertNull(EditorEdits.joined(essay(photo, EssayBlock.Paragraph("a", "一")), "a"))
+        assertNull(EditorEdits.joined(essay(fixed, EssayBlock.Paragraph("a", "一")), "a"))
+        assertNull(EditorEdits.joined(essay(EssayBlock.Paragraph("a", "一"), fixed), "f"))
+        assertNull(EditorEdits.joined(essay(EssayBlock.Paragraph("a", "一"), fixed.copy(text = "")), "f"))
+    }
+
+    @Test
     fun should_copy_a_scribble_in_its_colour_and_keep_local_photos() {
         val text = Scribble("s", "便利店灯光", NotionColor.Orange, Instant.EPOCH)
         assertEquals(EssayBlock.Paragraph("n1", "便利店灯光", color = NotionColor.Orange), EditorEdits.fromScribble(text, newId))

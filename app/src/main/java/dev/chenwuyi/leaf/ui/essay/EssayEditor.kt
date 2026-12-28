@@ -62,6 +62,8 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,6 +78,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -88,38 +91,59 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.requireLayoutCoordinates
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.relocation.BringIntoViewModifierNode
+import androidx.compose.ui.relocation.bringIntoView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -155,6 +179,7 @@ import dev.chenwuyi.leaf.ui.theme.MenuShape
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -170,10 +195,11 @@ data class EditorSync(val connected: Boolean, val status: SyncStatus = SyncStatu
  * The bar over it is clear until the title scrolls away, then fills in and takes the title over; it
  * says 同步中 / 已同步到 Notion for a moment after an edit and is otherwise quiet.
  *
- * Title and blocks are edited in place. Enter splits a block, Backspace on an empty one removes it. A
- * block is moved by its handle (the text block being edited shows one in the margin) or, for photos and
- * rules, by a long press; a long press on a photo that does not move opens its menu instead. On a phone
- * a floating bar sits above the keyboard; a wide pane keeps the same tools in a side panel.
+ * Title and blocks are edited in place. Enter splits a block, Backspace at the start of one joins it to
+ * the one before; BlockTyping keeps the keys and the cursor together over both. A block is moved by its
+ * handle (the text block being edited shows one in the margin) or, for photos and rules, by a long press;
+ * a long press on a photo that does not move opens its menu instead. On a phone a floating bar sits above
+ * the keyboard; a wide pane keeps the same tools in a side panel.
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
@@ -218,14 +244,32 @@ fun EssayEditor(
     var lastEdit by remember(essay.id) { mutableLongStateOf(0L) }
     val list = rememberLazyListState()
     val drag = remember(list) { BlockDrag(list) }
-    LaunchedEffect(essay, lastEdit, drag.draggingId) {
+    var focused by remember(essay.id) { mutableStateOf(start.focus) }
+    val newId = { UUID.randomUUID().toString() }
+    val send by rememberUpdatedState(onChange)
+    val drop by rememberUpdatedState(onRemoveBlock)
+    val typing = remember(essay.id) {
+        BlockTyping({ draft }, newId) { next, removed ->
+            draft = next
+            lastEdit = System.currentTimeMillis()
+            send(next)
+            removed.forEach(drop)
+        }
+    }
+    val moving = typing.transit != null
+    // The block being written, which the focus can be a pause behind.
+    val writing by remember(typing) { derivedStateOf { typing.heading() ?: focused } }
+    LaunchedEffect(essay, lastEdit, drag.draggingId, moving) {
         // Changes from elsewhere (a body loaded from Notion, a photo copied in) are taken once typing
         // pauses; each keystroke restarts the wait, so an update that arrived mid-typing is not lost. A
         // block being dragged keeps the draft's order until it is dropped.
-        if (drag.draggingId != null) return@LaunchedEffect
+        if (drag.draggingId != null || moving) return@LaunchedEffect
         val wait = AdoptAfterMillis - (System.currentTimeMillis() - lastEdit)
         if (wait > 0) delay(wait)
-        if (!EditorEdits.sameContent(essay, draft)) draft = essay
+        if (!EditorEdits.sameContent(essay, draft)) {
+            draft = essay
+            typing.adopt(essay)
+        }
     }
     val edit: (Essay) -> Unit = { next ->
         draft = next
@@ -233,7 +277,6 @@ fun EssayEditor(
         onChange(next)
     }
 
-    var focused by remember(essay.id) { mutableStateOf(start.focus) }
     var focusNext by remember(essay.id) { mutableStateOf<String?>(null) }
     val requesters = remember(essay.id) { mutableStateMapOf<String, FocusRequester>() }
     var panel by remember { mutableStateOf(start.panel) }
@@ -256,10 +299,10 @@ fun EssayEditor(
     val keyboardUp = WindowInsets.isImeVisible
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val newId = { UUID.randomUUID().toString() }
+    val density = LocalDensity.current
 
     fun insert(blocks: List<EssayBlock>, focus: String?) {
-        edit(EditorEdits.insertAfter(draft, focused, blocks))
+        edit(EditorEdits.insertAfter(draft, writing, blocks))
         if (focus != null) focusNext = focus
         panel = ToolPanel.None
     }
@@ -296,6 +339,41 @@ fun EssayEditor(
             focusNext = null
         }
     }
+    // The cover (or the space the bar takes without one), the title and the date line come before the blocks.
+    val headerItems = 3
+    val focusOn = { id: String -> runCatching { requesters[id]?.requestFocus(FocusDirection.Enter) }.getOrNull() == true }
+    // The block Backspace joins to can lie above the page, without a field: the list is taken there at once,
+    // which composes it, rather than leaving the next key nowhere to go.
+    val focusNow = { id: String ->
+        focusOn(id) || run {
+            val at = if (id == BlockTyping.Title) 1 else headerItems + draft.blocks.indexOfFirst { it.id == id }
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { list.scrollToItem(at, -with(density) { TopRoom.roundToPx() }) }
+            focusOn(id)
+        }
+    }
+    // After Enter the focus follows at the first pause; until then BlockTyping keeps the keys.
+    LaunchedEffect(moving) {
+        var beat = typing.beat
+        var since = 0L
+        while (typing.transit != null) {
+            val now = withFrameNanos { it } / 1_000_000
+            if (since == 0L || beat != typing.beat) {
+                since = now
+                beat = typing.beat
+            }
+            if (now - since < BlockTyping.PauseMillis || typing.composing()) continue
+            if (typing.land(focusNow)) keyboard?.show() else typing.settle()
+        }
+    }
+    val view = LocalView.current
+    // Letters, Enter and Backspace go on where they are; any other key (arrows, shortcuts) is about the field
+    // the cursor is seen in, so the focus goes there first.
+    val landFirst = { key: KeyEvent ->
+        val lands = typing.transit != null && key.type == KeyEventType.KeyDown && !android.view.KeyEvent.isModifierKey(key.nativeKeyEvent.keyCode) &&
+            key.key != Key.Enter && key.key != Key.NumPadEnter && key.key != Key.Backspace &&
+            (key.isCtrlPressed || key.isMetaPressed || key.isAltPressed || key.utf16CodePoint == 0)
+        lands && typing.land(focusNow) && view.dispatchKeyEvent(key.nativeKeyEvent)
+    }
     // The insert grid stands in for the keyboard: tapping back into the text brings the keyboard and drops the grid.
     LaunchedEffect(keyboardUp) { if (keyboardUp && panel == ToolPanel.Insert) panel = ToolPanel.None }
     // Back closes what lies over the page before it leaves the essay.
@@ -304,15 +382,13 @@ fun EssayEditor(
     BackHandler(outlineOpen) { outlineOpen = false }
 
     val flash = rememberSyncFlash(sync, lastEdit)
-    val styling = draft.blocks.firstOrNull { it.id == focused } as? EssayBlock.Paragraph
+    val styling = draft.blocks.firstOrNull { it.id == writing?.takeIf { w -> w != BlockTyping.Title } } as? EssayBlock.Paragraph
     val restyle: (String) -> Unit = { type -> styling?.let { edit(EditorEdits.restyle(draft, it.id, type)) } }
     val recolor: (NotionColor) -> Unit = { color -> styling?.let { edit(EditorEdits.recolor(draft, it.id, color)) } }
     val pickable = EditorEdits.pickable(scribbles)
     val byId = scribbles.associateBy { it.id }
     val headings = EditorEdits.headings(draft)
     val cover = essay.cover
-    // The cover (or the space the bar takes without one), the title and the date line come before the blocks.
-    val headerItems = 3
 
     // Drag to reorder: the draft moves live under the finger; Room and Notion hear of it once, on the drop.
     val blockIds = draft.blocks.map { it.id }
@@ -340,7 +416,6 @@ fun EssayEditor(
         moved
     }
     val focusManager = LocalFocusManager.current
-    val density = LocalDensity.current
     val barHeight = 64.dp
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val barPx = with(density) { (barHeight + statusTop).toPx() }
@@ -375,7 +450,17 @@ fun EssayEditor(
     // can always be scrolled clear of them.
     var toolsPx by remember { mutableIntStateOf(0) }
 
-    BoxWithConstraints(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
+    val keys = Modifier
+        .onPreInterceptKeyBeforeSoftKeyboard { key ->
+            // The keyboard gets a hardware key before the field does. Just after the focus moved it would still
+            // answer for the field before, and Android drops that: such a key goes straight to the new field.
+            // So does undo: Gboard's own puts back what it remembers, which can be the words of another block.
+            typing.touch()
+            val undo = (key.isCtrlPressed || key.isMetaPressed) && (key.key == Key.Z || key.key == Key.Y)
+            (undo || typing.justMoved()) && view.dispatchKeyEvent(key.nativeKeyEvent)
+        }
+        .onPreviewKeyEvent(landFirst)
+    BoxWithConstraints(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest).then(keys)) {
         // A wide editor pane (a tablet's, beside the list) keeps Craft's side panel instead of the floating bar.
         val wide = maxWidth >= SidePanelFrom
         Row(Modifier.fillMaxSize()) {
@@ -387,7 +472,7 @@ fun EssayEditor(
                     val clearOfBars = remember(barPx, wide) { ClearOfBars({ barPx }, { if (wide) 0f else toolsPx.toFloat() }) }
                     // The style card opens over the lower half of the page; the paragraph it is for moves up from under it.
                     LaunchedEffect(panel, toolsPx) {
-                        val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == focused }
+                        val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == writing }
                         if (wide || panel != ToolPanel.Style || item == null) return@LaunchedEffect
                         val under = item.offset + item.size - (list.layoutInfo.viewportSize.height - toolsPx)
                         val room = item.offset - barPx
@@ -409,11 +494,20 @@ fun EssayEditor(
                             }
                             item(key = "title") {
                                 Readable(Modifier.padding(top = if (cover != null) 14.dp else 0.dp)) {
-                                    PlainField(draft.title, "标题", EssayHeadlineStyle, Modifier.onFocusChanged { if (it.isFocused) focused = null }) {
-                                        edit(draft.copy(title = it.replace("\n", "")))
-                                    // Enter goes on to the page rather than doing nothing: a title is one line.
-                                    if ('\n' in it) focusNext = draft.blocks.firstOrNull { b -> b is EssayBlock.Paragraph }?.id
-                                    }
+                                    val requester = remember(requesters) { FocusRequester().also { requesters[BlockTyping.Title] = it } }
+                                    BlockField(
+                                        typing,
+                                        BlockTyping.Title,
+                                        draft.title,
+                                        "标题",
+                                        EssayHeadlineStyle,
+                                        Modifier.focusRequester(requester).onFocusChanged {
+                                            if (it.isFocused) focused = null else if (typing.transit?.source == BlockTyping.Title) typing.settle()
+                                        }.onPreviewKeyEvent { key ->
+                                            key.type == KeyEventType.KeyDown && key.key == Key.Backspace && typing.transit?.source == BlockTyping.Title &&
+                                                typing.atStart(BlockTyping.Title) && typing.backspace(BlockTyping.Title, focusNow)
+                                        },
+                                    )
                                 }
                             }
                             item(key = "meta") {
@@ -422,12 +516,12 @@ fun EssayEditor(
                                 }
                             }
                             items(draft.blocks, key = { it.id }) { block ->
-                                val requester = remember(block.id) { FocusRequester().also { requesters[block.id] = it } }
+                                val requester = remember(requesters, block.id) { FocusRequester().also { requesters[block.id] = it } }
                                 val track = Modifier.focusRequester(requester).onFocusChanged {
                                     // A field reports "not focused" once as it appears; only a caption that had the cursor and
                                     // lost it closes again, or asking for one shut it before a word was written.
                                     val left = !it.isFocused && focused == block.id
-                                    if (it.isFocused) focused = block.id
+                                    if (it.isFocused) focused = block.id else if (typing.transit?.source == block.id) typing.settle()
                                     if (left && captioning == block.id && (block as? EssayBlock.Photo)?.caption.isNullOrEmpty()) captioning = null
                                 }
                                 val dragging = drag.draggingId == block.id
@@ -466,24 +560,15 @@ fun EssayEditor(
                                         is EssayBlock.Paragraph -> TextBlock(
                                             block,
                                             if (block.type == "numbered_list_item") EditorEdits.numberOf(draft, block.id) else 0,
+                                            typing,
                                             track.onPreviewKeyEvent { key ->
-                                                // Backspace on an empty block removes it and steps back, as in Craft.
-                                                val removing = key.type == KeyEventType.KeyDown && key.key == Key.Backspace && block.text.isEmpty() && draft.blocks.size > 1
-                                                if (removing) {
-                                                    focusNext = EditorEdits.before(draft, block.id)
-                                                    draft = EditorEdits.remove(draft, block.id)
-                                                    lastEdit = System.currentTimeMillis()
-                                                    onRemoveBlock(block.id)
-                                                }
-                                                removing
+                                                // Backspace at the start joins the block to the one before, or removes it when
+                                                // it is empty, as in Craft.
+                                                key.type == KeyEventType.KeyDown && key.key == Key.Backspace && typing.atStart(block.id) && typing.backspace(block.id, focusNow)
                                             },
                                             // A page with nothing on it yet says where the words go, as the 写作台 does.
                                             opening = draft.blocks.size == 1,
-                                        ) { text ->
-                                            val (next, split) = EditorEdits.typed(draft, block.id, text, newId)
-                                            edit(next)
-                                            if (split != null) focusNext = split
-                                        }
+                                        )
                                         is EssayBlock.Photo -> PhotoBlock(
                                             block,
                                             captionOpen = captioning == block.id || block.caption.isNotEmpty(),
@@ -538,7 +623,7 @@ fun EssayEditor(
                                     // The text block being edited shows its handle in the margin; dragging it moves the block.
                                     // One holding more in Notion than Leaf can write back (children, formatting) has none.
                                     if (block is EssayBlock.Paragraph && BlockOrder.movable(block)) {
-                                        val handle by animateFloatAsState(if (focused == block.id || dragging) 1f else 0f, LeafMotion.effects(), label = "handle")
+                                        val handle by animateFloatAsState(if (writing == block.id || dragging) 1f else 0f, LeafMotion.effects(), label = "handle")
                                         if (handle > 0f) {
                                             // Centred on the first line, whatever the block's size, tint and text scale. A line's own
                                             // height is about 1.2 of its type size once the leading outside it is trimmed.
@@ -999,6 +1084,9 @@ private val SidePanelFrom = 760.dp
 
 private const val AdoptAfterMillis = 1_500L
 
+// How far down the page a block is put when the cursor has to be taken to it: clear of the bar over the list.
+private val TopRoom = 160.dp
+
 /**
  * The paper a dragged block is lifted on: its own shape, and for bare text a sheet a little larger than the
  * words. The shadow used to be cast by the whole row, page margins and all, and showed through as a grey frame.
@@ -1027,7 +1115,7 @@ private fun BoxScope.DragPaper(block: EssayBlock, scribbles: Map<String, Scribbl
 }
 
 @Composable
-private fun TextBlock(block: EssayBlock.Paragraph, number: Int, modifier: Modifier, opening: Boolean = false, onText: (String) -> Unit) {
+private fun TextBlock(block: EssayBlock.Paragraph, number: Int, typing: BlockTyping, modifier: Modifier, opening: Boolean = false) {
     val tones = LocalNotionTones.current
     val tinted = block.color != NotionColor.Default
     val style = styleFor(block.type)
@@ -1045,7 +1133,7 @@ private fun TextBlock(block: EssayBlock.Paragraph, number: Int, modifier: Modifi
             Modifier
         }
         Box(Modifier.weight(1f).then(quote)) {
-            PlainField(block.text, if (opening && block.type == "paragraph") "开始写…" else placeholderFor(block.type), style, modifier, onText)
+            BlockField(typing, block.id, block.text, if (opening && block.type == "paragraph") "开始写…" else placeholderFor(block.type), style, modifier)
         }
     }
 }
@@ -1067,6 +1155,74 @@ private fun placeholderFor(type: String): String = when (type) {
     "bulleted_list_item", "numbered_list_item" -> "列表"
     "quote" -> "引用"
     else -> ""
+}
+
+/**
+ * Holds back a field's wish to scroll the page to its cursor while [still]: after Enter the focused field is
+ * the one above the writing, and its wish would take the page away from the line being written.
+ */
+private data class KeepPageStill(private val still: () -> Boolean) : ModifierNodeElement<KeepPageStill.Node>() {
+    class Node(var still: () -> Boolean) : Modifier.Node(), BringIntoViewModifierNode {
+        override suspend fun bringIntoView(childCoordinates: LayoutCoordinates, boundsProvider: () -> Rect?) {
+            if (still()) return
+            val at = requireLayoutCoordinates().localPositionOf(childCoordinates, Offset.Zero)
+            bringIntoView { boundsProvider()?.translate(at) }
+        }
+    }
+
+    override fun create() = Node(still)
+
+    override fun update(node: Node) {
+        node.still = still
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "keepPageStill"
+    }
+}
+
+/** The title or a text block. Its text is [BlockTyping]'s, which also decides what an edit does to the essay. */
+@Composable
+private fun BlockField(typing: BlockTyping, id: String, value: String, placeholder: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val state = remember(typing, id) { typing.stateOf(id, value) }
+    val rules = remember(typing, id) { typing.rules(id) }
+    LaunchedEffect(state) { snapshotFlow { state.text.toString() }.collect { typing.follow(id, it) } }
+    var height by remember { mutableIntStateOf(0) }
+    var lines by remember { mutableStateOf<() -> TextLayoutResult?>({ null }) }
+    // The caret while the keys are already for this block and the focus is not here yet.
+    val caret = { typing.caretIn(id)?.let { at -> lines()?.let { it.getCursorRect(at.coerceAtMost(it.layoutInput.text.length)) } } }
+    val inView = remember { BringIntoViewRequester() }
+    LaunchedEffect(typing) { snapshotFlow { caret() }.collect { if (it != null) inView.bringIntoView(it) } }
+    val ink = MaterialTheme.colorScheme.primary
+    // The block with the focus stays composed however far the page is scrolled: without its field, the next
+    // keys would go to whatever the system focuses instead.
+    var focused by remember { mutableStateOf(false) }
+    val row = LocalPinnableContainer.current
+    if (focused) {
+        DisposableEffect(row) {
+            val pin = row?.pin()
+            onDispose { pin?.release() }
+        }
+    }
+    Box {
+        if (value.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        BasicTextField(
+            state,
+            // While it holds the lines of the blocks after it, it does not show them: they are drawn below already.
+            Modifier.onFocusChanged { focused = it.isFocused }.then(KeepPageStill { typing.transit?.source == id }).drawWithContent { if (typing.transit?.source == id) clipRect { this@drawWithContent.drawContent() } else drawContent() }.layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                if (typing.transit?.source != id || height == 0) height = placeable.height
+                layout(placeable.width, minOf(height, placeable.height)) { placeable.place(0, 0) }
+            }.then(modifier).fillMaxWidth().bringIntoViewRequester(inView).drawWithContent {
+                drawContent()
+                caret()?.let { drawLine(ink, it.topCenter, it.bottomCenter, 2.dp.toPx()) }
+            },
+            inputTransformation = rules,
+            textStyle = style.copy(color = MaterialTheme.colorScheme.onSurface),
+            cursorBrush = SolidColor(ink),
+            onTextLayout = { lines = it },
+        )
+    }
 }
 
 @Composable
