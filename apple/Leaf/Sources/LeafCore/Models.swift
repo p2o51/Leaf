@@ -142,6 +142,8 @@ public struct Connection: Codable, Equatable, Sendable {
     }
 }
 
+public enum EssayField: String, Codable, Sendable { case title, color, pinned }
+
 /// A change waiting to reach Notion. Same op names as Android's outbox.
 public struct OutboxOp: Codable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable {
@@ -155,6 +157,9 @@ public struct OutboxOp: Codable, Equatable, Sendable {
     public var attempts: Int
     /// Goes up with every further change to the target, so a push only takes off what it really sent.
     public var rev: Int?
+    /// For saveEssay: which of the card's fields changed. Only those are written, so a title edited on the
+    /// phone isn't undone by a pin set here. Nil means all.
+    public var fields: Set<EssayField>?
 
     public init(seq: Int64, kind: Kind, target: String, attempts: Int = 0) {
         self.seq = seq

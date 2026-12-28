@@ -206,13 +206,14 @@ public actor Store {
         guard var meta = essay(essayId) else { return }
         let now = clock()
         var touched = false
-        if meta.title != title || (color != nil && meta.color != color) || (pinned != nil && meta.pinned != pinned) {
-            meta.title = title
-            if let color { meta.color = color }
-            if let pinned { meta.pinned = pinned }
+        var fields = Set<EssayField>()
+        if meta.title != title { meta.title = title; fields.insert(.title) }
+        if let color, meta.color != color { meta.color = color; fields.insert(.color) }
+        if let pinned, meta.pinned != pinned { meta.pinned = pinned; fields.insert(.pinned) }
+        if !fields.isEmpty {
             meta.editedAt = now
             touched = true
-            queue(.saveEssay, essayId)
+            queue(.saveEssay, essayId, fields)
         }
         if let blocks {
             let old = Dictionary(self.blocks(essayId).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -319,14 +320,17 @@ public actor Store {
 
     // ---- outbox ----
 
-    private func queue(_ kind: OutboxOp.Kind, _ target: String) {
+    private func queue(_ kind: OutboxOp.Kind, _ target: String, _ fields: Set<EssayField>? = nil) {
         guard index.connection != nil else { return }
         if let i = index.outbox.firstIndex(where: { $0.kind == kind && $0.target == target }) {
             // One op per target is enough, but a push that is out with the older words must not take it off.
             index.outbox[i].rev = (index.outbox[i].rev ?? 0) + 1
+            index.outbox[i].fields = fields.flatMap { index.outbox[i].fields?.union($0) }
             return
         }
-        index.outbox.append(OutboxOp(seq: index.nextSeq, kind: kind, target: target))
+        var op = OutboxOp(seq: index.nextSeq, kind: kind, target: target)
+        op.fields = fields
+        index.outbox.append(op)
         index.nextSeq += 1
     }
 
@@ -432,6 +436,13 @@ public actor Store {
         list[i].notionId = nil
         setBlocks(essayId, list)
         save()
+    }
+
+    /// The database's title field got another name in Notion.
+    func setTitleProperty(_ name: String, in dataSourceId: String) {
+        guard index.connection?.dataSourceId == dataSourceId, index.connection?.titleProperty != name else { return }
+        index.connection?.titleProperty = name
+        changed()
     }
 
     /// The page is gone from Notion for good while unsent words wait here: the essay goes up as a new one.

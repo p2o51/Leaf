@@ -70,6 +70,14 @@ public enum LeafSchema {
         if !source.has(pinned, "checkbox") { add[pinned] = ["checkbox": JSON()] }
         return add.isEmpty ? nil : add
     }
+
+    /// Leaf's fields the database already has as another type. Asking for them would make Notion convert
+    /// the column and what is in it.
+    static func taken(_ source: DataSourceInfo) -> [String] {
+        [(type, "select"), (cardColor, "select"), (pinned, "checkbox")].filter { name, type in
+            source.properties.contains { $0.name == name && $0.type != type }
+        }.map(\.0)
+    }
 }
 
 public enum NotionJSON {
@@ -282,12 +290,11 @@ public enum NotionJSON {
         ]
     }
 
-    public static func essayProperties(titleProperty: String, title: String, color: NotionColor, pinned: Bool) -> JSON {
-        let select: Any = color == .default ? NSNull() : ["name": color.label]
-        return ["properties": [
-            titleProperty: ["title": richText(title)],
-            LeafSchema.cardColor: ["select": select],
-            LeafSchema.pinned: ["checkbox": pinned],
-        ] as JSON]
+    public static func essayProperties(titleProperty: String, title: String, color: NotionColor, pinned: Bool, fields: Set<EssayField>) -> JSON {
+        var out: JSON = [:]
+        if fields.contains(.title) { out[titleProperty] = ["title": richText(title)] }
+        if fields.contains(.color) { out[LeafSchema.cardColor] = ["select": color == .default ? NSNull() : ["name": color.label] as Any] }
+        if fields.contains(.pinned) { out[LeafSchema.pinned] = ["checkbox": pinned] }
+        return ["properties": out]
     }
 }

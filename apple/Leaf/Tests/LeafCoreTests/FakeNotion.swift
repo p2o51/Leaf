@@ -41,6 +41,7 @@ final class FakeNotion: NotionTransport, @unchecked Sendable {
     var calls: [String] = []
     private var counter = 0
     var schema: [String: String] = ["Name": "title", "类型": "select", "卡片颜色": "select", "置顶": "checkbox"]
+    private var titleName: String { schema.first { $0.value == "title" }!.key }
     /// Tokens Notion takes; nil takes any.
     var tokens: Set<String>?
     /// Looks at each request ("PATCH blocks/x") and its body, and may make it fail.
@@ -114,7 +115,7 @@ final class FakeNotion: NotionTransport, @unchecked Sendable {
         func pageJSON(_ p: FakePage) -> JSON {
             ["object": "page", "id": p.id, "in_trash": p.trashed, "last_edited_time": p.edited, "created_time": p.created,
              "parent": ["type": "data_source_id", "data_source_id": "ds"],
-             "properties": ["Name": ["type": "title", "title": [["plain_text": p.title]]],
+             "properties": [titleName: ["type": "title", "title": [["plain_text": p.title]]],
                             "类型": ["type": "select", "select": ["name": p.type]],
                             "卡片颜色": ["type": "select", "select": p.color.map { ["name": $0] as Any } ?? NSNull()],
                             "置顶": ["type": "checkbox", "checkbox": p.pinned]] as JSON]
@@ -132,7 +133,7 @@ final class FakeNotion: NotionTransport, @unchecked Sendable {
         }
         func write(_ props: JSON, _ p: inout FakePage) -> Bool {
             if props.keys.contains(where: { schema[$0] == nil }) { return false }
-            if let t = (props["Name"] as? JSON)?["title"] as? [JSON] { p.title = t.compactMap { ($0["text"] as? JSON)?["content"] as? String }.joined() }
+            if let t = (props[titleName] as? JSON)?["title"] as? [JSON] { p.title = t.compactMap { ($0["text"] as? JSON)?["content"] as? String }.joined() }
             if let c = props["卡片颜色"] as? JSON { p.color = (c["select"] as? JSON)?["name"] as? String }
             if let v = (props["置顶"] as? JSON)?["checkbox"] as? Bool { p.pinned = v }
             if let t = ((props["类型"] as? JSON)?["select"] as? JSON)?["name"] as? String { p.type = t }

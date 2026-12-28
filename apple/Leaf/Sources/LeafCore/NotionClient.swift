@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 
 public enum NotionFailure: String, Error, Sendable {
-    case unauthorized, forbidden, notFound, invalidInput, rateLimited, unavailable, invalidResponse
+    case unauthorized, forbidden, notFound, invalidInput, rateLimited, unavailable, invalidResponse, fieldTaken
 
     /// What to tell the person. Never includes the token or a request body.
     public var message: String {
@@ -14,6 +14,7 @@ public enum NotionFailure: String, Error, Sendable {
         case .invalidInput: return "Notion 拒绝了这次修改"
         case .rateLimited, .unavailable: return "Notion 暂时连不上，稍后会自动重试"
         case .invalidResponse: return "Notion 返回了看不懂的内容"
+        case .fieldTaken: return "数据库里的「类型」「卡片颜色」或「置顶」是别的类型的字段，Leaf 不会去改它；请给它换个名字再连"
         }
     }
 
@@ -194,6 +195,7 @@ public struct LeafNotion: Sendable {
 
     /// Adds 类型 / 卡片颜色 / 置顶 if missing.
     public func ensureSchema(_ token: String, _ source: DataSourceInfo) async throws -> DataSourceInfo {
+        if !LeafSchema.taken(source).isEmpty { throw NotionFailure.fieldTaken }
         guard let missing = LeafSchema.missingProperties(source) else { return source }
         return NotionJSON.dataSource(try await client.patch(token, "data_sources/\(source.id)", ["properties": missing]))
     }
@@ -213,8 +215,8 @@ public struct LeafNotion: Sendable {
         return id
     }
 
-    public func updateEssay(_ token: String, titleProperty: String, pageId: String, title: String, color: NotionColor, pinned: Bool) async throws {
-        _ = try await client.patch(token, "pages/\(pageId)", NotionJSON.essayProperties(titleProperty: titleProperty, title: title, color: color, pinned: pinned))
+    public func updateEssay(_ token: String, titleProperty: String, pageId: String, title: String, color: NotionColor, pinned: Bool, fields: Set<EssayField>) async throws {
+        _ = try await client.patch(token, "pages/\(pageId)", NotionJSON.essayProperties(titleProperty: titleProperty, title: title, color: color, pinned: pinned, fields: fields))
     }
 
     public func trashPage(_ token: String, _ pageId: String) async throws {

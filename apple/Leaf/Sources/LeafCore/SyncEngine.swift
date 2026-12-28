@@ -170,33 +170,44 @@ public actor SyncEngine {
         case .deleteEssay:
             try await notion.trashPage(token, op.target)
         case .saveEssay:
-            try await mending(token, c, op.target) { try await self.pushEssay(token, c, op) }
+            try await mending(token, c, op.target) { try await self.pushEssay(token, $0, op) }
         case .saveBlock:
             guard let essayId = await store.essayHolding(block: op.target) else { return }
-            try await mending(token, c, essayId) { try await self.pushBlock(token, c, essayId, op.target) }
+            try await mending(token, c, essayId) { try await self.pushBlock(token, $0, essayId, op.target) }
         case .saveScribble:
             try await pushScribble(token, c, op.target)
         }
     }
 
-    /// Runs [push] and, when Notion refuses because the essay's page was deleted there meanwhile, brings the
-    /// page back and tries once more: between a deletion and words that never got there, the words win.
-    private func mending(_ token: String, _ c: Connection, _ essayId: String, _ push: () async throws -> Void) async throws {
+    /// Runs [push] and, when Notion refuses, mends what can be mended and tries once more. A page deleted
+    /// there meanwhile comes back: between a deletion and words that never got there, the words win. A
+    /// field of Leaf's deleted from the database is added again, and a renamed title field is looked up.
+    private func mending(_ token: String, _ c: Connection, _ essayId: String, _ push: (Connection) async throws -> Void) async throws {
         do {
-            try await push()
+            try await push(c)
         } catch where isRefusal(error) {
-            guard let page = await store.essay(essayId)?.pageId else { throw error }
-            switch try await notion.pageState(token, page, in: c.dataSourceId) {
-            case .here, .elsewhere:
+            var c = c
+            let page = await store.essay(essayId)?.pageId
+            var state = PageState.here
+            if let page { state = try await notion.pageState(token, page, in: c.dataSourceId) }
+            switch state {
+            case .elsewhere:
                 throw error
+            case .here:
+                let source = try await notion.dataSource(token, c.dataSourceId)
+                let renamed = source.titleProperty != nil && source.titleProperty != c.titleProperty
+                if !renamed && LeafSchema.missingProperties(source) == nil { throw error }
+                if LeafSchema.taken(source).isEmpty { _ = try await notion.ensureSchema(token, source) }
+                c.titleProperty = source.titleProperty ?? c.titleProperty
+                await store.setTitleProperty(c.titleProperty, in: c.dataSourceId)
             case .trashed:
-                try await notion.restorePage(token, page)
+                try await notion.restorePage(token, page!)
             case .missing:
                 // Only when it is really the page: a database no longer shared hides every page.
                 _ = try await notion.dataSource(token, c.dataSourceId)
                 await store.forgetPage(essayId)
             }
-            try await push()
+            try await push(c)
         }
     }
 
@@ -244,8 +255,11 @@ public actor SyncEngine {
     }
 
     private func pushEssay(_ token: String, _ c: Connection, _ op: OutboxOp) async throws {
+        let had = await store.essay(op.target)?.pageId != nil
         guard let page = try await page(token, c, op.target), let meta = await store.essay(op.target) else { return }
-        try await notion.updateEssay(token, titleProperty: c.titleProperty, pageId: page, title: meta.title, color: meta.color, pinned: meta.pinned)
+        // A page made just now has none of the card's fields yet, whatever this op is about.
+        let fields = had ? op.fields ?? [.title, .color, .pinned] : [.title, .color, .pinned]
+        try await notion.updateEssay(token, titleProperty: c.titleProperty, pageId: page, title: meta.title, color: meta.color, pinned: meta.pinned, fields: fields)
     }
 
     private func pushBlock(_ token: String, _ c: Connection, _ essayId: String, _ blockId: String) async throws {
