@@ -539,6 +539,12 @@ fun EssayEditor(
                                                 Modifier
                                                     .align(Alignment.TopStart)
                                                     .offset(x = (-26).dp, y = lineMiddle - 14.dp)
+                                                    // Takes no room of its own: it is taller than a line, and a one-line block
+                                                    // grew by it, pushing the page down each time it got the cursor.
+                                                    .layout { measurable, constraints ->
+                                                        val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0, maxHeight = Constraints.Infinity))
+                                                        layout(0, 0) { placeable.place(0, 0) }
+                                                    }
                                                     .size(24.dp, 28.dp)
                                                     .graphicsLayer { alpha = handle }
                                                     .pointerInput(block.id) {
