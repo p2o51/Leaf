@@ -24,12 +24,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -156,7 +159,7 @@ fun CaptureSheet(
         AnimatedVisibility(
             visible,
             // Tablet windows keep the sheet at a writing width instead of stretching it edge to edge.
-            Modifier.align(Alignment.BottomCenter).widthIn(max = 640.dp),
+            Modifier.align(Alignment.BottomCenter).statusBarsPadding().widthIn(max = 640.dp),
             enter = slideInVertically(LeafMotion.expressive()) { it },
             exit = slideOutVertically(LeafMotion.tool()) { it },
         ) {
@@ -246,6 +249,8 @@ private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: S
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .navigationBarsPadding()
             .imePadding()
+            // A phone on its side has little left above the keyboard: the rest of the form is scrolled to.
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
