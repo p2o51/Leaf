@@ -131,6 +131,7 @@ import dev.chenwuyi.leaf.data.Picture
 import dev.chenwuyi.leaf.data.Scribble
 import dev.chenwuyi.leaf.data.WallRules
 import dev.chenwuyi.leaf.data.sync.SyncStatus
+import dev.chenwuyi.leaf.ui.component.BarShade
 import dev.chenwuyi.leaf.ui.component.ClearOfBars
 import dev.chenwuyi.leaf.ui.component.InputMode
 import dev.chenwuyi.leaf.ui.component.PictureView
@@ -345,9 +346,11 @@ fun EssayEditor(
 
     // The bar fills in once the cover (or, without one, the first lines) has gone under it, and takes
     // the title over once the page's own title has scrolled away.
-    val solid by remember(cover != null) {
+    val coverUnderBar = with(density) { CoverHeight.toPx() } - barPx + with(density) { statusTop.toPx() }
+    val solid by remember(cover != null, coverUnderBar) {
         derivedStateOf {
-            val pastTop = if (cover != null) list.firstVisibleItemIndex > 0 else list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 8
+            // With a cover, from the moment its lower edge reaches the bar: later, and the title is behind the keys.
+            val pastTop = if (cover != null) list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > coverUnderBar else list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 8
             if (pastTop) 1f else 0f
         }
     }
@@ -741,8 +744,8 @@ private fun EditorTopBar(
     val surface = MaterialTheme.colorScheme.surfaceContainerLowest
     // Over a picture the keys sit on small discs so they read on any cover; the discs fade as the bar fills.
     val disc = if (overCover) surface.copy(alpha = 0.78f * (1f - fill)) else Color.Transparent
-    Box(modifier.fillMaxWidth().drawBehind { drawRect(surface.copy(alpha = fill)) }) {
-        Row(Modifier.fillMaxWidth().statusBarsPadding().height(64.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth().drawBehind { drawRect(surface.copy(alpha = fill)) }.statusBarsPadding().height(64.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             BarKey(disc, onBack) { Icon(painterResource(R.drawable.ic_sym_back), "返回") }
             Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
                 val line = flash ?: if (showTitle) title.ifBlank { "无标题" } else ""
@@ -794,6 +797,7 @@ private fun EditorTopBar(
                 }
             }
         }
+        BarShade(surface, Modifier.graphicsLayer { alpha = fill })
     }
 }
 
