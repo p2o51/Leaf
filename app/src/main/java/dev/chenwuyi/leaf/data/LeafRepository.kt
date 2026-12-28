@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 
 /**
@@ -15,6 +16,9 @@ import kotlinx.coroutines.flow.update
 interface LeafRepository {
     val scribbles: Flow<List<Scribble>>
     val essays: Flow<List<Essay>>
+
+    /** Whether the essay has changes Notion does not have yet. */
+    fun unsent(essayId: String): Flow<Boolean> = flowOf(false)
 
     suspend fun addScribble(text: String, color: NotionColor, photo: Picture? = null): Scribble
     suspend fun recolor(ids: Set<String>, color: NotionColor)

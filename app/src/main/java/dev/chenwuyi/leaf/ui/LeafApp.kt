@@ -96,6 +96,7 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopComm
     val allScribbles by vm.scribbles.collectAsStateWithLifecycle()
     val allEssays by vm.essays.collectAsStateWithLifecycle()
     val openId by vm.openEssayId.collectAsStateWithLifecycle()
+    val unsent by vm.openEssayUnsent.collectAsStateWithLifecycle()
     val wall by vm.wall.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
     val shownScribbles by vm.visibleScribbles.collectAsStateWithLifecycle()
@@ -333,7 +334,7 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopComm
                                     editor = openEssay?.let { e ->
                                         { m ->
                                             EssayEditor(
-                                                e, allScribbles, EditorSync(connection != null, syncStatus), vm::closeEssay, vm::updateEssay, { id -> vm.removeBlock(e.id, id) }, m,
+                                                e, allScribbles, EditorSync(connection != null, syncStatus, unsent), vm::closeEssay, vm::updateEssay, { id -> vm.removeBlock(e.id, id) }, m,
                                                 onMoveBlock = { id, to -> vm.moveBlock(e.id, id, to) },
                                                 onCover = { cover -> vm.setCover(e.id, cover) },
                                                 onOpenFile = { file -> vm.openFile(file, openLink) },

@@ -101,6 +101,20 @@ interface LeafDao {
     @Query(UnsentCount)
     suspend fun unsentCount(): Int
 
+    /**
+     * Whether [essayId] has a change Notion does not have yet: its own row or any of its blocks. A block's
+     * deletion is queued under its Notion ID and no longer says whose it was, so while one waits every
+     * essay counts as waiting: better than saying one is synced when it is not.
+     */
+    @Query(
+        """
+        SELECT EXISTS (SELECT 1 FROM outbox WHERE op = 'delete_block'
+            OR (op IN ('save_essay', 'save_cover') AND targetId = :essayId)
+            OR (op IN ('save_block', 'move_block') AND targetId IN (SELECT id FROM essay_blocks WHERE essayId = :essayId)))
+        """,
+    )
+    fun essayUnsent(essayId: String): Flow<Boolean>
+
     /** Runs [work] as one transaction: a local write and its outbox op land together or not at all. */
     @Transaction
     suspend fun atomically(work: suspend () -> Unit) = work()

@@ -12,6 +12,7 @@ import dev.chenwuyi.leaf.data.Scribble
 import dev.chenwuyi.leaf.data.TagRules
 import dev.chenwuyi.leaf.data.WallSort
 import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -21,6 +22,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -77,6 +80,11 @@ class LeafViewModel(private val repository: LeafRepository, seed: suspend () -> 
 
     private val openEssayState = MutableStateFlow<String?>(null)
     val openEssayId: StateFlow<String?> = openEssayState.asStateFlow()
+
+    /** The open essay has changes Notion does not have yet, so its page must not claim to be synced. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val openEssayUnsent: StateFlow<Boolean> = openEssayState.flatMapLatest { id -> if (id == null) flowOf(false) else repository.unsent(id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** Null while the wall is closed. */
     private val wallState = MutableStateFlow<WallState?>(null)

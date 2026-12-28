@@ -158,8 +158,11 @@ import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** What the editor needs to know about Notion: whether it is connected at all, and the sync engine's state. */
-data class EditorSync(val connected: Boolean, val status: SyncStatus = SyncStatus.Idle)
+/**
+ * What the editor needs to know about Notion: whether it is connected at all, the sync engine's state, and
+ * whether this essay has changes that have not gone out ([unsent]; offline no run starts to say so).
+ */
+data class EditorSync(val connected: Boolean, val status: SyncStatus = SyncStatus.Idle, val unsent: Boolean = false)
 
 /**
  * The essay editor, after Craft, laid out like a magazine page: the cover runs edge to edge under the
@@ -745,7 +748,7 @@ internal fun rememberSyncFlash(sync: EditorSync, lastEdit: Long): String? {
             }
             SyncStatus.Idle -> if (sawRun) {
                 sawRun = false
-                flash = "已同步到 Notion"
+                flash = Synced
                 delay(FlashMillis)
                 flash = null
             }
@@ -757,10 +760,31 @@ internal fun rememberSyncFlash(sync: EditorSync, lastEdit: Long): String? {
             }
         }
     }
-    return flash
+    // A run can end with this essay's newest words still waiting: typed meanwhile, or stepped over.
+    return if (flash == Synced && sync.unsent) Unsent else flash
 }
 
-private const val Syncing = "同步中…"
+/** The small mark under the title: its icon and its word. */
+internal fun syncMark(sync: EditorSync, flash: String?): Pair<Int, String> = when {
+    !sync.connected -> R.drawable.ic_sym_cloud_off to "示例数据"
+    sync.status is SyncStatus.NeedsAttention -> R.drawable.ic_sym_error to "需要处理"
+    sync.status is SyncStatus.Running || flash == Syncing -> R.drawable.ic_sym_sync to "同步中"
+    sync.unsent -> R.drawable.ic_sym_sync to Unsent
+    sync.status is SyncStatus.Waiting -> R.drawable.ic_sym_sync to "稍后同步"
+    else -> R.drawable.ic_sym_cloud_done to Synced
+}
+
+/** The 写作台's one word about sync: silent when there is nothing to say. */
+internal fun deskSyncWord(sync: EditorSync, flash: String?): String = when {
+    flash != null -> flash
+    !sync.connected -> "只存在本机"
+    sync.unsent -> Unsent
+    else -> ""
+}
+
+internal const val Syncing = "同步中…"
+private const val Synced = "已同步到 Notion"
+private const val Unsent = "等待同步"
 private const val FlashMillis = 3_000L
 private const val SyncStartsWithinMillis = 15_000L
 
@@ -867,13 +891,7 @@ private fun MetaLine(essay: Essay, sync: EditorSync, flash: String?) {
         val day = (essay.createdAt ?: essay.editedAt).atZone(ZoneId.systemDefault()).toLocalDate()
         Text(fullDay(day), Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelMedium, color = quiet)
         essay.tags.forEach { TagChip(it, Modifier.align(Alignment.CenterVertically)) }
-        val (icon, label) = when {
-            !sync.connected -> R.drawable.ic_sym_cloud_off to "示例数据"
-            sync.status is SyncStatus.NeedsAttention -> R.drawable.ic_sym_error to "需要处理"
-            sync.status is SyncStatus.Running || flash == Syncing -> R.drawable.ic_sym_sync to "同步中"
-            sync.status is SyncStatus.Waiting -> R.drawable.ic_sym_sync to "稍后同步"
-            else -> R.drawable.ic_sym_cloud_done to "已同步到 Notion"
-        }
+        val (icon, label) = syncMark(sync, flash)
         Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
             // Ink-muted as it is: Paperleaf greys no text with alpha.
             Icon(painterResource(icon), null, Modifier.size(13.dp), tint = quiet)

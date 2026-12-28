@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -218,6 +219,8 @@ class RoomLeafRepository(
         updateEssay(WallRules.copyInto(existing, picked, clock(), newId))
         return target.id
     }
+
+    override fun unsent(essayId: String): Flow<Boolean> = dao.essayUnsent(essayId).distinctUntilChanged()
 
     override suspend fun loadEssayBody(essayId: String) = loadBody(essayId)
 

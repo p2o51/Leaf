@@ -528,7 +528,7 @@ internal fun DeskEditor(
             styleOn = styleOn,
             originsOn = originsOn,
             rules = rules,
-            status = rememberSyncFlash(sync, lastWrite) ?: if (!sync.connected) "只存在本机" else "",
+            status = deskSyncWord(sync, rememberSyncFlash(sync, lastWrite)),
             onBack = { writeNow(); onBack() },
             onFocus = ::setFocus,
             onTypewriter = ::toggleTypewriter,
