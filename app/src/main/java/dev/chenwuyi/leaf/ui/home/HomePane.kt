@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -78,6 +79,7 @@ import dev.chenwuyi.leaf.data.Scribble
 import dev.chenwuyi.leaf.data.WallRules
 import dev.chenwuyi.leaf.ui.component.ColorDots
 import dev.chenwuyi.leaf.ui.component.ScribbleChip
+import dev.chenwuyi.leaf.ui.component.StatusBarScrim
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
 import dev.chenwuyi.leaf.ui.theme.LeafShape
 import dev.chenwuyi.leaf.ui.theme.LocalNotionTones
@@ -123,8 +125,10 @@ fun HomePane(
         }
         val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val side = if (maxWidth < 600.dp) 16.dp else 24.dp
+        val grid = rememberLazyStaggeredGridState()
         LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Fixed(columns),
+            state = grid,
             // Paperleaf spacing: a phone's 16dp side margin (24 on wider windows), 8 between the cards of
             // one group, and 24 plus a title-s label between groups.
             contentPadding = PaddingValues(start = side, end = side, top = top + 10.dp, bottom = 130.dp),
@@ -172,6 +176,8 @@ fun HomePane(
                 ManagedEssayCard(e, active = e.id == activeEssayId, onOpen = { onOpenEssay(e.id) }, actions = actions, modifier = Modifier.animateItem())
             }
         }
+        // The search bar scrolls away with the page, so nothing else keeps the cards off the clock.
+        StatusBarScrim(grid.canScrollBackward)
     }
 
     ExpandedFullScreenSearchBar(
