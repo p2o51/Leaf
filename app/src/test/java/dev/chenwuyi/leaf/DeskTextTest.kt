@@ -87,6 +87,44 @@ class DeskTextTest {
     }
 
     @Test
+    fun should_keepEmptyParagraphs_when_anotherParagraphIsEdited() {
+        val blocks = listOf(p("s0", ""), p("a", "一"), p("s1", ""), p("s2", ""), p("b", "二"), p("s3", ""))
+        val (same, none) = DeskText.update(blocks, DeskText.render(blocks).text, newId)
+        assertEquals(blocks, same)
+        assertTrue(none.isEmpty())
+        val (out, gone) = DeskText.update(blocks, DeskText.render(blocks).text.replace("二", "二改了"), newId)
+        assertEquals(listOf("s0", "a", "s1", "s2", "b", "s3"), out.map { it.id })
+        assertEquals("二改了", out[4].text)
+        assertTrue(gone.isEmpty())
+    }
+
+    @Test
+    fun should_dropOnlyTheSpacer_when_itsBlankLinesAreDeleted() {
+        val blocks = listOf(p("a", "一"), p("s", ""), p("b", "二"))
+        val (out, gone) = DeskText.update(blocks, "一\n\n二", newId)
+        assertEquals(listOf("a", "b"), out.map { it.id })
+        assertEquals(setOf("s"), gone)
+    }
+
+    @Test
+    fun should_writeIntoTheSpacer_when_wordsAreTypedThere() {
+        val blocks = listOf(p("a", "一"), p("s", ""), p("b", "二"))
+        val (out, gone) = DeskText.update(blocks, "一\n\n中间\n\n二", newId)
+        assertEquals(listOf("a", "s", "b"), out.map { it.id })
+        assertEquals("中间", out[1].text)
+        assertTrue(gone.isEmpty())
+    }
+
+    @Test
+    fun should_keepTheOnlyBlock_when_aNewEssayIsStillEmpty() {
+        val blocks = listOf(p("a", ""))
+        assertEquals(blocks to emptySet<String>(), DeskText.update(blocks, "", newId))
+        val (out, gone) = DeskText.update(blocks, "第一句", newId)
+        assertEquals(listOf("a"), out.map { it.id })
+        assertTrue(gone.isEmpty())
+    }
+
+    @Test
     fun should_showPhotoBetweenRuns_when_pageHasAPhoto() {
         val photo = EssayBlock.Photo("ph", Picture.Sample(SampleArt.Moss))
         val parts = DeskText.parts(listOf(p("a", "一"), photo, p("b", "二")))

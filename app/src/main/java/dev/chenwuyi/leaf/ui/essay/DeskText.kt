@@ -150,26 +150,54 @@ object DeskText {
         return out
     }
 
+    /** An empty paragraph: Notion's usual spacer. Its Markdown is only extra blank lines, so [parse] never sees it. */
+    fun blank(block: EssayBlock.Paragraph): Boolean = block.type == "paragraph" && block.text.isEmpty()
+
     /**
      * The run's blocks after its text became [text]: unchanged blocks keep their ids, an edited one keeps
      * its id (so Notion updates it in place), new ones get [newId]. Returns the blocks and the ids that
      * are gone.
+     *
+     * Empty paragraphs are matched apart from the rest. Matched in order with the others, a spacer took
+     * over the edited paragraph after it (whose own block was then deleted), and any other edit in the run
+     * deleted the spacers from Notion. Now one goes only when its blank lines do, or is written into.
      */
     fun update(old: List<EssayBlock.Paragraph>, text: String, newId: () -> String): Pair<List<EssayBlock.Paragraph>, Set<String>> {
         val lines = parse(text)
-        val pairs = match(old.map { it.type to it.text }, lines.map { it.type to it.text })
-        val used = HashSet<Int>()
-        val blocks = lines.mapIndexed { j, line ->
-            val i = pairs[j]
-            if (i != null) {
-                used += i
-                old[i].copy(text = line.text, type = line.type)
-            } else {
-                EssayBlock.Paragraph(newId(), line.text, line.type)
-            }
+        val worded = old.indices.filterNot { blank(old[it]) }
+        val pairs = match(worded.map { old[it].type to old[it].text }, lines.map { it.type to it.text }).map { it?.let(worded::get) }.toMutableList()
+        // The old blocks between line j's nearest matched neighbours: where a spacer may have been written into.
+        fun gap(j: Int): IntRange {
+            val from = (j - 1 downTo 0).firstNotNullOfOrNull { pairs[it] } ?: -1
+            val to = (j until pairs.size).firstNotNullOfOrNull { pairs[it] } ?: old.size
+            return from + 1 until to
+        }
+        val used = pairs.filterNotNull().toMutableSet()
+        for (j in pairs.indices) if (pairs[j] == null) gap(j).firstOrNull { it !in used && blank(old[it]) }?.let { pairs[j] = it; used += it }
+        val blocks = mutableListOf<EssayBlock.Paragraph>()
+        for (j in 0..lines.size) {
+            // A spacer is two line breaks of its own, on top of the two that part any pair of blocks.
+            val room = spare(text, lines, j) / 2
+            gap(j).filter { it !in used && blank(old[it]) }.take(room).forEach { used += it; blocks += old[it] }
+            val line = lines.getOrNull(j) ?: break
+            blocks += pairs[j]?.let { old[it].copy(text = line.text, type = line.type) } ?: EssayBlock.Paragraph(newId(), line.text, line.type)
         }
         val gone = old.indices.filter { it !in used }.map { old[it].id }.toSet()
         return blocks to gone
+    }
+
+    /** Line breaks before line [j] (or after the last) beyond the ones [render] puts between two blocks. */
+    private fun spare(text: String, lines: List<DeskLine>, j: Int): Int {
+        // With no words left at all, the run's first empty paragraph has no break of its own.
+        if (lines.isEmpty()) return text.count { it == '\n' } + 2
+        val end = if (j < lines.size) text.lastIndexOf('\n', lines[j].textStart - 1) + 1 else text.length
+        var at = end
+        var breaks = 0
+        while (at > 0 && text[at - 1].isWhitespace()) {
+            at--
+            if (text[at] == '\n') breaks++
+        }
+        return if (j == 0 || j == lines.size) breaks else breaks - 2
     }
 
     /**

@@ -277,7 +277,7 @@ internal fun DeskEditor(
         // Marks follow the blocks: each block's words keep the origins of the characters they came from.
         val marks = HashMap<String, List<OriginSpan>>()
         runs.values.forEach { run ->
-            DeskText.parse(run.value.text).zip(run.blocks).forEach { (line, block) ->
+            DeskText.parse(run.value.text).zip(run.blocks.filterNot(DeskText::blank)).forEach { (line, block) ->
                 marks[block.id] = DeskOrigins.spans(run.origins, line.textStart, line.text.length)
             }
         }
