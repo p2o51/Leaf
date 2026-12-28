@@ -315,7 +315,8 @@ private fun SearchResults(query: String, scribbles: List<Scribble>, essays: List
             item(key = "scribbles-title") { ResultTitle("涂鸦") }
             item(key = "scribbles") {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    hitScribbles.forEach { s -> ScribbleChip(s, singleLine = true, onClick = { onOpenScribble(s.id) }) }
+                    // Whole, not cut to the strip's one line: the words searched for may be the ones cut off.
+                    hitScribbles.forEach { s -> ScribbleChip(s, onClick = { onOpenScribble(s.id) }) }
                 }
             }
         }
