@@ -93,6 +93,14 @@ class LeafNotion(private val client: NotionClient = NotionClient()) {
         client.patch(token, "blocks/$blockId", body)
     }
 
+    /** Whether a block is no longer in Notion: trashed, or gone altogether. */
+    suspend fun isGone(token: String, blockId: String): Boolean = try {
+        client.get(token, "blocks/$blockId").let { it.optBoolean("in_trash") || it.optBoolean("archived") }
+    } catch (failure: NotionException) {
+        if (failure.reason != NotionFailure.NotFound) throw failure
+        true
+    }
+
     suspend fun deleteBlock(token: String, blockId: String) {
         try {
             client.delete(token, "blocks/$blockId")
