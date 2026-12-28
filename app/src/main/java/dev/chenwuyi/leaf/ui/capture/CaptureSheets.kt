@@ -5,11 +5,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.togetherWith
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -238,7 +239,8 @@ private fun SheetBody(capture: Capture, voice: VoiceSession, hint: String?, onSa
                 keyboardActions = KeyboardActions(onDone = { save() }),
             )
         }
-        if (photo == null) ColorDots(color, { color = it })
+        // A dot's ring sits 4dp inside its touch target; pulled out, it stands on the field's left edge.
+        if (photo == null) ColorDots(color, { color = it }, Modifier.offset(x = (-4).dp))
         if (isVoice) {
             VoiceControls(voice, canSave, save)
         } else {
