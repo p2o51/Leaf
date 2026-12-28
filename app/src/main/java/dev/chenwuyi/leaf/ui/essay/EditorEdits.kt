@@ -115,6 +115,10 @@ object EditorEdits {
         else -> scribble.text.takeIf { it.isNotBlank() }?.let { EssayBlock.Paragraph(newId(), it, color = scribble.color) }
     }
 
+    /** What is left to insert of [photo] when its picture cannot be read: its words, if it has any. */
+    fun withoutPicture(photo: EssayBlock.Photo, color: NotionColor = NotionColor.Default): EssayBlock? =
+        photo.caption.takeIf { it.isNotBlank() }?.let { EssayBlock.Paragraph(photo.id, it, color = color) }
+
     /** Scribbles worth offering in the picker, newest first. */
     fun pickable(scribbles: List<Scribble>): List<Scribble> =
         scribbles.filter { it.text.isNotBlank() || it.photo is Picture.Local }.sortedByDescending { it.createdAt }

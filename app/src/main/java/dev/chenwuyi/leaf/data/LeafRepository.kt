@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 
@@ -16,6 +17,9 @@ import kotlinx.coroutines.flow.update
 interface LeafRepository {
     val scribbles: Flow<List<Scribble>>
     val essays: Flow<List<Essay>>
+
+    /** Tells how many photos were just left out of an essay, or off its cover, because they could not be read. */
+    val unreadable: Flow<Int> get() = emptyFlow()
 
     /** Whether the essay has changes Notion does not have yet. */
     fun unsent(essayId: String): Flow<Boolean> = flowOf(false)

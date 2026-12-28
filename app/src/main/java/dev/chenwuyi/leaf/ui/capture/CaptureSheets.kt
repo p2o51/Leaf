@@ -99,6 +99,9 @@ internal fun Capture?.givesWayTo(next: Capture, unreadable: Picture? = null): Bo
 /** What the sheet says over a photo that cannot be read. */
 internal const val UnreadableHint = "这张照片读不出来"
 
+/** The same for [count] photos that were to go into an essay. */
+internal fun unreadableMessage(count: Int): String = if (count == 1) UnreadableHint else "$count 张照片读不出来"
+
 /** The same once the sheet is gone: what became of a scribble whose photo could not be read, [saved] without it or not at all. */
 internal fun photoLostMessage(saved: Scribble?): String = if (saved == null) "照片读不出来，没记下来" else "照片读不出来，只记下了文字"
 

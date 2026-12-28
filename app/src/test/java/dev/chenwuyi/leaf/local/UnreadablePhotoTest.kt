@@ -7,18 +7,25 @@ import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.lifecycle.viewModelScope
+import dev.chenwuyi.leaf.data.Essay
+import dev.chenwuyi.leaf.data.EssayBlock
 import dev.chenwuyi.leaf.data.NotionColor
 import dev.chenwuyi.leaf.data.Picture
 import dev.chenwuyi.leaf.data.Scribble
+import dev.chenwuyi.leaf.data.local.EssayBlockEntity
 import dev.chenwuyi.leaf.data.local.LeafDatabase
 import dev.chenwuyi.leaf.data.local.PhotoStore
 import dev.chenwuyi.leaf.data.local.RoomLeafRepository
 import dev.chenwuyi.leaf.ui.LeafViewModel
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -105,6 +112,62 @@ class UnreadablePhotoTest {
         add("字", good).let { (lost, saved) -> assertTrue(!lost && saved?.photo != null) }
         // It watches the database, which closes now.
         vm.viewModelScope.cancel()
+    }
+
+    // ---- in an essay ----------------------------------------------------------------------------
+
+    /** Runs [change] and returns it with what was told about photos meanwhile. */
+    private suspend fun told(change: suspend () -> Unit): List<Int> = coroutineScope {
+        val heard = mutableListOf<Int>()
+        val listening = launch(start = CoroutineStart.UNDISPATCHED) { repo.unreadable.collect { heard += it } }
+        change()
+        yield()
+        listening.cancel()
+        heard
+    }
+
+    /** The picker's address of [this]: only those are copied in. */
+    private fun Picture.Local.picked(): Picture.Local = Picture.Local("content://picker/${uri.hashCode()}").also {
+        val from = File(Uri.parse(uri).path.orEmpty())
+        shadowOf(context.contentResolver).registerInputStreamSupplier(Uri.parse(it.uri)) { from.inputStream() }
+    }
+
+    private suspend fun stored(essay: Essay) = db.dao().blocksOf(essay.id)
+
+    @Test
+    fun should_put_in_the_good_photos_and_count_the_bad_when_several_go_into_an_essay() = runBlocking {
+        val essay = repo.newEssay()
+        val words = EssayBlock.Paragraph(essay.blocks.single().id, "字")
+        fun photo(id: String, picture: Picture.Local, caption: String = "") = EssayBlock.Photo(id, picture.picked(), caption)
+        val full = essay.copy(blocks = listOf(words, photo("a", good), photo("b", bad.getValue("empty")), photo("c", bad.getValue("not an image"), "图说"), photo("d", good)))
+        assertEquals(listOf(2), told { repo.updateEssay(full) })
+        assertEquals(listOf(words.id, "a", "c", "d"), stored(essay).map { it.id })
+        assertEquals(listOf("字", "", "图说", ""), stored(essay).map { it.text })
+        assertEquals(listOf("paragraph", "image", "paragraph", "image"), stored(essay).map { it.type })
+        assertTrue(stored(essay).filter { it.type == "image" }.all { it.photo!!.startsWith("file:") })
+        assertEquals("said once, however often the editor sends it", emptyList<Int>(), told { repo.updateEssay(full.copy(title = "题")) })
+        assertEquals(4, stored(essay).size)
+    }
+
+    @Test
+    fun should_leave_a_photo_already_in_the_essay_alone_when_it_can_no_longer_be_read() = runBlocking {
+        val essay = repo.newEssay()
+        // As an older Leaf stored it.
+        db.dao().upsertBlocks(listOf(EssayBlockEntity("old", essay.id, 1, null, "image", "", "default", photo = NoGrant)))
+        val now = repo.essays.first().single()
+        assertEquals(emptyList<Int>(), told { repo.updateEssay(now.copy(title = "题")) })
+        assertEquals(listOf(essay.blocks.single().id, "old"), stored(essay).map { it.id })
+        assertEquals(NoGrant, stored(essay).last().photo)
+    }
+
+    @Test
+    fun should_say_so_and_keep_the_cover_when_the_new_one_cannot_be_read() = runBlocking {
+        val essay = repo.newEssay()
+        assertEquals(emptyList<Int>(), told { repo.setCover(essay.id, good.picked()) })
+        val cover = db.dao().essay(essay.id)!!.coverUrl
+        assertTrue(cover!!.startsWith("file:"))
+        assertEquals(listOf(1), told { repo.setCover(essay.id, Picture.Local(NoGrant)) })
+        assertEquals(cover, db.dao().essay(essay.id)!!.coverUrl)
     }
 
     private companion object {

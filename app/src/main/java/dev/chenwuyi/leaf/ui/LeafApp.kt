@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -69,6 +70,7 @@ import dev.chenwuyi.leaf.ui.capture.CaptureSheet
 import dev.chenwuyi.leaf.ui.capture.VoiceSession
 import dev.chenwuyi.leaf.ui.capture.canRecord
 import dev.chenwuyi.leaf.ui.capture.photoLostMessage
+import dev.chenwuyi.leaf.ui.capture.unreadableMessage
 import dev.chenwuyi.leaf.ui.component.BackPreview
 import dev.chenwuyi.leaf.ui.component.DesktopCommand
 import dev.chenwuyi.leaf.ui.component.DesktopCommands
@@ -140,6 +142,9 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopComm
             if (result == SnackbarResult.ActionPerformed) undo?.invoke()
         }
     }
+
+    val sayUnreadable: (Int) -> Unit = { notify(unreadableMessage(it), null) }
+    LaunchedEffect(vm) { vm.unreadable.collect { sayUnreadable(it) } }
 
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     var capture by rememberSaveable(stateSaver = CaptureSaver) { mutableStateOf<Capture?>(null) }
@@ -341,6 +346,8 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopComm
                                                 e, allScribbles, EditorSync(connection != null, syncStatus, unsent), vm::closeEssay, vm::updateEssay, { id -> vm.removeBlock(e.id, id) }, m,
                                                 onMoveBlock = { id, to -> vm.moveBlock(e.id, id, to) },
                                                 onCover = { cover -> vm.setCover(e.id, cover) },
+                                                canRead = vm::canRead,
+                                                onUnreadable = sayUnreadable,
                                                 onOpenFile = { file -> vm.openFile(file, openLink) },
                                                 onRemovePhoto = { id ->
                                                     // Out of sight at once, out of Notion only when the snackbar has gone; 撤销 brings it
@@ -387,7 +394,8 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopComm
             LaunchedEffect(Unit) { settingsBack.reset() }
             SettingsScreen(settings, onClose = closeSettings, Modifier.backPose(settingsBack))
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 100.dp)) {
+        // Above the keyboard too: after picking a photo it is up again, and would cover what is said about the photo.
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 100.dp)) {
             Snackbar(it, shape = MaterialTheme.shapes.medium)
         }
     }

@@ -15,6 +15,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -131,11 +133,19 @@ class RoomLeafRepository(
     // Editor writes are launched per keystroke; one at a time keeps a removal from being written back.
     private val essayWrites = Mutex()
 
+    private val unreadableState = MutableSharedFlow<Int>(extraBufferCapacity = 16)
+    override val unreadable: Flow<Int> = unreadableState.asSharedFlow()
+
+    /** New photo blocks that could not be read. The editor may send one a few times more until it takes over what was stored. */
+    private val leftOut: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     override suspend fun updateEssay(essay: Essay, current: () -> Boolean): Unit = editing {
         if (!current()) return@editing
         // Copying a picked photo is slow, so it happens before the transaction.
-        val blocks = essay.blocks.map { it.storedPhoto() }
+        val known = leftOut.size
+        val blocks = essay.blocks.mapNotNull { it.storedPhoto() }
         write { store(essay.copy(blocks = blocks)) }
+        if (leftOut.size > known) unreadableState.emit(leftOut.size - known)
     }
 
     private suspend fun store(essay: Essay) {
@@ -199,7 +209,7 @@ class RoomLeafRepository(
 
     override suspend fun setCover(essayId: String, cover: Picture?) {
         val url = when (cover) {
-            is Picture.Local -> if (cover.uri.startsWith("content:")) copied(cover.uri) ?: return else cover.uri
+            is Picture.Local -> if (cover.uri.startsWith("content:")) copied(cover.uri) ?: return unreadableState.emit(1) else cover.uri
             is Picture.Remote -> cover.url
             else -> null
         }
@@ -281,14 +291,21 @@ class RoomLeafRepository(
     /**
      * A photo picked into an essay arrives as a content URI; keep a copy, like a scribble's. The editor
      * may keep sending the content URI until it adopts the stored row, so a block already stored reuses
-     * its copy instead of importing the photo again on every keystroke.
+     * its copy instead of importing the photo again on every keystroke. A new photo that cannot be read is left
+     * out, only its words stay; a block already stored is never taken away here.
      */
-    private suspend fun EssayBlock.storedPhoto(): EssayBlock {
+    private suspend fun EssayBlock.storedPhoto(): EssayBlock? {
         val block = this as? EssayBlock.Photo ?: return this
         val local = block.picture as? Picture.Local ?: return this
         if (!local.uri.startsWith("content:")) return this
-        dao.block(id)?.photo?.takeIf { it.startsWith("file:") }?.let { return block.copy(picture = Picture.Local(it)) }
-        val copy = copied(local.uri) ?: return this
+        val stored = dao.block(id)
+        stored?.photo?.takeIf { it.startsWith("file:") }?.let { return block.copy(picture = Picture.Local(it)) }
+        val copy = if (id in leftOut) null else copied(local.uri)
+        if (copy == null) {
+            if (stored?.photo != null) return this
+            leftOut += id
+            return block.caption.takeIf { it.isNotBlank() }?.let { EssayBlock.Paragraph(id, it) }
+        }
         return block.copy(picture = Picture.Local(copy))
     }
 

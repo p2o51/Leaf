@@ -19,6 +19,7 @@ import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -137,6 +138,9 @@ class LeafViewModel(private val repository: LeafRepository, seed: suspend () -> 
             if (saved == null || (photo != null && saved.photo == null)) onPhotoLost(saved) else onAdded(saved)
         }
     }
+
+    /** How many photos an essay had to do without just now, for the snackbar. */
+    val unreadable: Flow<Int> = repository.unreadable
 
     suspend fun canRead(picture: Picture): Boolean = repository.canRead(picture)
 
