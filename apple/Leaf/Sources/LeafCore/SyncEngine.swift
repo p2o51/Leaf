@@ -273,10 +273,11 @@ public actor SyncEngine {
 
     private func fetchBody(_ essayId: String, again: Bool) async {
         await exclusive {
+            // The blocks first: reading them is what finds out that their file is broken.
+            let before = await store.blocks(essayId)
             guard await store.connection != nil, let meta = await store.essay(essayId), let pageId = meta.pageId else { return }
             if meta.bodyLoaded && !again { return }
             let waiting = await store.pendingTargets()
-            let before = await store.blocks(essayId)
             if waiting.contains(essayId) || before.contains(where: { waiting.contains($0.id) }) { return }
             guard let remote = try? await withToken({ try await notion.essayBody($0, pageId) }) else { return }
             // Blocks already known keep their local id, so an edit made from the old list still lands on them.

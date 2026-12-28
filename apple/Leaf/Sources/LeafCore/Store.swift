@@ -4,7 +4,9 @@ import Foundation
 /// changes waiting for Notion. Local first: the editor writes here and never waits on the network.
 ///
 /// Plain JSON files under one folder (index.json, bodies/<id>.json, origins/<id>.txt), written
-/// atomically. Leaf's library is hundreds of essays, not millions, and files keep the store free of
+/// atomically, the index (with the queue) always before the bodies: a crash in between leaves at worst an
+/// op with nothing to send, never words nobody will send. A file that can't be read is moved into
+/// broken-<time>/ rather than written over, see [recover]. Leaf's library is hundreds of essays, not millions, and files keep the store free of
 /// dependencies and readable when something goes wrong. An actor, so every read-check-write (like
 /// [replaceBodyIfUnchanged]) is one step that typing can't slip into.
 public actor Store {
@@ -30,10 +32,75 @@ public actor Store {
         let fm = FileManager.default
         try? fm.createDirectory(at: dir.appendingPathComponent("bodies"), withIntermediateDirectories: true)
         try? fm.createDirectory(at: dir.appendingPathComponent("origins"), withIntermediateDirectories: true)
-        if let data = try? Data(contentsOf: dir.appendingPathComponent("index.json")),
-           let loaded = try? JSONDecoder().decode(Index.self, from: data) {
+        let url = dir.appendingPathComponent("index.json")
+        let last = dir.appendingPathComponent("index.previous.json")
+        let data = try? Data(contentsOf: url)
+        if let data, let loaded = try? JSONDecoder().decode(Index.self, from: data) {
             index = loaded
+            // The last index known to read back, for the day this one doesn't.
+            try? data.write(to: last, options: .atomic)
+        } else if fm.fileExists(atPath: url.path) || fm.fileExists(atPath: last.path) {
+            let (found, safe) = Self.recover(dir, now: clock())
+            index = found
+            frozen = !safe
+            problem = safe ? Self.recoveredMessage : Self.notSavedMessage
         }
+    }
+
+    static let recoveredMessage = "本地目录文件坏了，已从备份找回；坏掉的那份留在 Leaf 文件夹里"
+    static let notSavedMessage = "写不进这台 Mac 的磁盘，刚写的还没存下来"
+
+    /// Something about the files on this Mac the person should know, or nil.
+    public private(set) var problem: String?
+    /// The broken index could not be moved aside, so nothing may be written over it.
+    private var frozen = false
+
+    /// The index can't be read: put it aside, go back to the one from Leaf's last start, and pick up what
+    /// that one doesn't know from the bodies, which each have their own file. Notion fills in the rest.
+    /// False when the broken file could not be put aside.
+    private static func recover(_ dir: URL, now: Int64) -> (Index, Bool) {
+        let fm = FileManager.default
+        let url = dir.appendingPathComponent("index.json")
+        let last = dir.appendingPathComponent("index.previous.json")
+        if fm.fileExists(atPath: url.path) {
+            guard setAside(url, in: dir, now: now) else { return (Index(), false) }
+        }
+        var index = (try? Data(contentsOf: last)).flatMap { try? JSONDecoder().decode(Index.self, from: $0) } ?? Index()
+        let since = written(last)
+        func queue(_ kind: OutboxOp.Kind, _ target: String) {
+            guard index.connection != nil, !index.outbox.contains(where: { $0.kind == kind && $0.target == target }) else { return }
+            index.outbox.append(OutboxOp(seq: index.nextSeq, kind: kind, target: target))
+            index.nextSeq += 1
+        }
+        let files = (try? fm.contentsOfDirectory(at: dir.appendingPathComponent("bodies"), includingPropertiesForKeys: nil)) ?? []
+        for file in files.sorted(by: { $0.path < $1.path }) where file.pathExtension == "json" {
+            guard var blocks = (try? Data(contentsOf: file)).flatMap({ try? JSONDecoder().decode([Block].self, from: $0) }) else { continue }
+            let id = file.deletingPathExtension().lastPathComponent
+            let worded = blocks.filter { NotionJSON.textTypes.contains($0.type) && !$0.fixed && !$0.text.isEmpty }
+            if index.essays.contains(where: { safe($0.id) == id }) {
+                // Written since that index: its ops are lost with the broken one, so all its words go again.
+                if written(file) > since { worded.forEach { queue(.saveBlock, $0.id) } }
+            } else if worded.contains(where: { $0.notionId == nil }) {
+                // Words Notion never got, in an essay only the broken index knew.
+                for i in blocks.indices { blocks[i].notionId = nil }
+                guard let data = try? JSONEncoder().encode(blocks), (try? data.write(to: file, options: .atomic)) != nil else { continue }
+                index.essays.insert(EssayMeta(id: id, title: "找回的随笔", editedAt: now, createdAt: now - 1, preview: preview(blocks), bodyLoaded: true), at: 0)
+                queue(.saveEssay, id)
+                worded.forEach { queue(.saveBlock, $0.id) }
+            }
+        }
+        return (index, true)
+    }
+
+    private static func written(_ url: URL) -> Date {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? .distantPast
+    }
+
+    @discardableResult
+    private static func setAside(_ url: URL, in dir: URL, now: Int64) -> Bool {
+        let folder = dir.appendingPathComponent("broken-\(now)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return (try? FileManager.default.moveItem(at: url, to: folder.appendingPathComponent(url.lastPathComponent))) != nil
     }
 
     /// Called after every change, off the actor; the app reloads what it shows.
@@ -45,14 +112,28 @@ public actor Store {
     }
 
     private func changed() {
-        saveIndex()
+        save()
         for l in listeners.values { l() }
     }
 
-    private func saveIndex() {
-        guard let data = try? JSONEncoder().encode(index) else { return }
-        try? data.write(to: dir.appendingPathComponent("index.json"), options: .atomic)
+    /// The index first, then the bodies it speaks of. What can't be written stays due and is tried again
+    /// with the next change; meanwhile [problem] says so.
+    private func save() {
+        if frozen { return }
+        var ok = (try? JSONEncoder().encode(index).write(to: dir.appendingPathComponent("index.json"), options: .atomic)) != nil
+        for id in unwritten {
+            guard let blocks = bodies[id] else { unwritten.remove(id); continue }
+            if (try? JSONEncoder().encode(blocks).write(to: bodyURL(id), options: .atomic)) != nil {
+                unwritten.remove(id)
+            } else {
+                ok = false
+            }
+        }
+        if !ok { problem = Self.notSavedMessage } else if problem == Self.notSavedMessage { problem = nil }
     }
+
+    /// Bodies changed in memory and not yet in their files.
+    private var unwritten: Set<String> = []
 
     private func bodyURL(_ id: String) -> URL {
         dir.appendingPathComponent("bodies").appendingPathComponent(Self.safe(id) + ".json")
@@ -73,18 +154,33 @@ public actor Store {
 
     public func blocks(_ essayId: String) -> [Block] {
         if let cached = bodies[essayId] { return cached }
-        let loaded = (try? Data(contentsOf: bodyURL(essayId))).flatMap { try? JSONDecoder().decode([Block].self, from: $0) } ?? []
-        bodies[essayId] = loaded
-        return loaded
+        let url = bodyURL(essayId)
+        if let loaded = (try? Data(contentsOf: url)).flatMap({ try? JSONDecoder().decode([Block].self, from: $0) }) {
+            bodies[essayId] = loaded
+            return loaded
+        }
+        if FileManager.default.fileExists(atPath: url.path) {
+            // Unreadable is not empty: keep the file, and have Notion's copy fetched again.
+            Self.setAside(url, in: dir, now: clock())
+            if var meta = essay(essayId) {
+                meta.bodyLoaded = false
+                replaceMeta(meta)
+            }
+            problem = Self.recoveredMessage
+        }
+        bodies[essayId] = []
+        return []
     }
 
+    /// Changes the body in memory; [save] (or [changed]) puts it on the disk, after the index.
     private func setBlocks(_ essayId: String, _ blocks: [Block]) {
         bodies[essayId] = blocks
-        if let data = try? JSONEncoder().encode(blocks) { try? data.write(to: bodyURL(essayId), options: .atomic) }
+        unwritten.insert(essayId)
     }
 
     private func dropBody(_ essayId: String) {
         bodies[essayId] = nil
+        unwritten.remove(essayId)
         try? FileManager.default.removeItem(at: bodyURL(essayId))
         try? FileManager.default.removeItem(at: originsURL(essayId))
     }
@@ -240,7 +336,7 @@ public actor Store {
     func failedOnce(_ seq: Int64) {
         if let i = index.outbox.firstIndex(where: { $0.seq == seq }) {
             index.outbox[i].attempts += 1
-            saveIndex()
+            save()
         }
     }
 
@@ -272,6 +368,7 @@ public actor Store {
         guard let i = list.firstIndex(where: { $0.id == blockId }) else { return }
         list[i].notionId = notionId
         setBlocks(essayId, list)
+        save()
     }
 
     func essayHolding(block blockId: String) -> String? {
