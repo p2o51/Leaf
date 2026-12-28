@@ -63,6 +63,7 @@ import dev.chenwuyi.leaf.ui.WallState
 import dev.chenwuyi.leaf.ui.component.ChipMark
 import dev.chenwuyi.leaf.ui.component.ColorDots
 import dev.chenwuyi.leaf.ui.component.ScribbleChip
+import dev.chenwuyi.leaf.ui.component.scrollEdgeFade
 import dev.chenwuyi.leaf.ui.component.sharedKey
 import dev.chenwuyi.leaf.ui.component.sharedScribble
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
@@ -101,7 +102,7 @@ fun WallScreen(state: WallState, scribbles: List<Scribble>, essays: List<Essay>,
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(340.dp),
                 state = listState,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).scrollEdgeFade(listState, bottom = 0.dp),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
             ) {
@@ -217,7 +218,7 @@ private fun TopBar(state: WallState, title: String, actions: WallActions) {
 
 @Composable
 private fun TopBarRow(state: WallState, title: String, selecting: Boolean, actions: WallActions) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (selecting) {
             IconButton(onClick = actions.stopSelecting) { Icon(painterResource(R.drawable.ic_sym_close), "退出选择") }
             Text("已选 ${state.selected.size} 条", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
@@ -275,7 +276,7 @@ private fun SelectionBar(selected: Set<String>, essays: List<Essay>, actions: Wa
             BarButton("复制到随笔", R.drawable.ic_sym_copy, enabled) { copyOpen = true }
             // Second-level menu: a new essay, or one of the existing ones (appended at the end as synced blocks).
             DropdownMenu(copyOpen, { copyOpen = false }, shape = MenuShape) {
-                Text("复制 ${selected.size} 条到", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("复制 ${selected.size} 条到", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 DropdownMenuItem(text = { Text("新建一篇随笔") }, onClick = { copyOpen = false; actions.copyToEssay(selected, null) })
                 if (essays.isNotEmpty()) HorizontalDivider()
                 essays.sortedByDescending { it.editedAt }.take(8).forEach { e ->
