@@ -1,6 +1,9 @@
 package dev.chenwuyi.leaf.screenshots
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
@@ -25,6 +28,7 @@ import dev.chenwuyi.leaf.ui.essay.EditorSync
 import dev.chenwuyi.leaf.ui.essay.EssayEditor
 import dev.chenwuyi.leaf.ui.theme.LeafTheme
 import java.time.Instant
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,15 +41,15 @@ import org.robolectric.annotation.Config
 class PhotoMenuPopupTest {
     @get:Rule val compose = createComposeRule()
 
-    private val essay = Essay(
+    private var essay by mutableStateOf(Essay(
         "e", "标题",
         listOf<EssayBlock>(EssayBlock.Photo("p", Picture.Sample(SampleArt.Dusk), "")),
         NotionColor.Default, null, false,
         Instant.parse("2026-10-24T09:00:00Z"),
-    )
+    ))
 
     private fun page() {
-        compose.setContent { LeafTheme { EssayEditor(essay, emptyList(), EditorSync(connected = true), {}, {}, {}) } }
+        compose.setContent { LeafTheme { EssayEditor(essay, emptyList(), EditorSync(connected = true), {}, { essay = it }, {}) } }
         compose.waitForIdle()
     }
 
@@ -74,6 +78,6 @@ class PhotoMenuPopupTest {
         compose.waitForIdle()
         compose.onNode(hasSetTextAction() and isFocused()).performTextInput("晚霞")
         compose.waitForIdle()
-        compose.onNode(hasText("晚霞")).assertExists()
+        assertEquals("晚霞", (essay.blocks.single() as EssayBlock.Photo).caption)
     }
 }
