@@ -11,7 +11,9 @@ import dev.chenwuyi.leaf.data.Scribble
 import dev.chenwuyi.leaf.data.WallRules
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -53,24 +55,30 @@ class RoomLeafRepository(
         }
     }
 
-    override suspend fun addScribble(text: String, color: NotionColor, photo: Picture?): Scribble {
-        val stored = (photo as? Picture.Local)?.let { withContext(Dispatchers.IO) { importPhoto(it.uri) }?.let(Picture::Local) } ?: photo
+    override suspend fun addScribble(text: String, color: NotionColor, photo: Picture?): Scribble = withContext(NonCancellable) {
+        val stored = (photo as? Picture.Local)?.let { copied(it.uri)?.let(Picture::Local) } ?: photo
         val s = Scribble(newId(), text.trim(), color, clock(), stored)
-        dao.upsertScribbles(listOf(s.toEntity()))
-        queue(OutboxOp.SaveScribble, s.id)
-        return s
+        write {
+            dao.upsertScribbles(listOf(s.toEntity()))
+            queue(OutboxOp.SaveScribble, s.id)
+        }
+        s
     }
 
-    override suspend fun recolor(ids: Set<String>, color: NotionColor) {
+    override suspend fun recolor(ids: Set<String>, color: NotionColor) = write {
         val changed = dao.scribbles(ids).filter { it.color != color.apiName }.map { it.copy(color = color.apiName) }
         dao.upsertScribbles(changed)
         changed.forEach { queue(OutboxOp.SaveScribble, it.id) }
     }
 
     override suspend fun deleteScribbles(ids: Set<String>): List<Scribble> {
-        val rows = dao.scribbles(ids)
-        dao.deleteScribbles(ids)
-        rows.forEach { row -> row.blockId?.let { queue(OutboxOp.DeleteScribble, it) } }
+        var rows = emptyList<ScribbleEntity>()
+        write {
+            rows = dao.scribbles(ids)
+            undoablePhotos += rows.mapNotNull { it.localPhoto }
+            dao.deleteScribbles(ids)
+            rows.forEach { row -> row.blockId?.let { queue(OutboxOp.DeleteScribble, it) } }
+        }
         return rows.map { it.toScribble() }
     }
 
@@ -78,34 +86,54 @@ class RoomLeafRepository(
      * Undo of a delete. The Notion block may already be gone, so a restored scribble is appended
      * again as a new block; its local time is kept.
      */
-    override suspend fun restoreScribbles(scribbles: List<Scribble>) {
-        dao.upsertScribbles(scribbles.map { it.toEntity(blockId = null) })
+    override suspend fun restoreScribbles(scribbles: List<Scribble>) = write {
+        // A sample brought back is still a sample: connecting must clear it, not send it to Notion.
+        dao.upsertScribbles(scribbles.map { s -> s.toEntity(blockId = null, sample = SampleData.scribbles.any { it.id == s.id }) })
         scribbles.forEach { queue(OutboxOp.SaveScribble, it.id) }
     }
 
+    /**
+     * Photos of scribbles deleted since Leaf started. 撤销 can still bring them back, so the clean-up of
+     * unused files must leave them alone.
+     */
+    private val undoablePhotos: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Every photo file a row or an undo still needs; null when Leaf holds nothing of its own to judge by. */
+    suspend fun photosInUse(): Set<String>? =
+        if (dao.ownCount() == 0) null else dao.photosInUse().toSet() + undoablePhotos
+
     override suspend fun newEssay(): Essay {
         val e = Essay(newId(), "", listOf(EssayBlock.Paragraph(newId(), "")), NotionColor.Default, null, false, clock(), createdAt = clock())
-        dao.upsertEssays(listOf(e.toEntity()))
-        dao.upsertBlocks(e.blocks.mapIndexed { i, b -> b.toEntity(e.id, i, null) })
-        queue(OutboxOp.SaveEssay, e.id)
-        e.blocks.forEach { queue(OutboxOp.SaveBlock, it.id) }
+        write {
+            dao.upsertEssays(listOf(e.toEntity()))
+            dao.upsertBlocks(e.blocks.mapIndexed { i, b -> b.toEntity(e.id, i, null) })
+            queue(OutboxOp.SaveEssay, e.id)
+            e.blocks.forEach { queue(OutboxOp.SaveBlock, it.id) }
+        }
         return e
     }
 
     // Editor writes are launched per keystroke; one at a time keeps a removal from being written back.
     private val essayWrites = Mutex()
 
-    override suspend fun updateEssay(essay: Essay): Unit = essayWrites.withLock {
-        val stored = dao.essay(essay.id) ?: return@withLock
+    override suspend fun updateEssay(essay: Essay): Unit = editing {
+        // Copying a picked photo is slow, so it happens before the transaction.
+        val blocks = essay.blocks.map { it.storedPhoto() }
+        write { store(essay.copy(blocks = blocks)) }
+    }
+
+    private suspend fun store(essay: Essay) {
+        val stored = dao.essay(essay.id) ?: return
         val now = clock().toEpochMilli()
         if (stored.title != essay.title || stored.color != essay.color.apiName || stored.pinned != essay.pinned) {
-            dao.upsertEssays(listOf(stored.copy(title = essay.title, color = essay.color.apiName, pinned = essay.pinned, editedAt = now)))
+            // A sample essay the person writes in becomes theirs, so connecting keeps it.
+            dao.upsertEssays(listOf(stored.copy(title = essay.title, color = essay.color.apiName, pinned = essay.pinned, editedAt = now, sample = stored.sample && stored.title == essay.title)))
             queue(OutboxOp.SaveEssay, essay.id)
         }
         val old = dao.blocksOf(essay.id).associateBy { it.id }
         val rows = essay.blocks.mapIndexed { i, b ->
             val before = old[b.id]
-            val row = b.storedPhoto(before).toEntity(essay.id, i, before?.blockId)
+            val row = b.toEntity(essay.id, i, before?.blockId)
             // Notion cannot change a block's type in place: a restyled block goes out as a new block
             // in the same spot, and the old one is deleted.
             if (before?.blockId != null && before.type != row.type) row.copy(blockId = null) else row
@@ -113,7 +141,8 @@ class RoomLeafRepository(
         val changed = rows.filter { row -> old[row.id]?.let { it.text != row.text || it.color != row.color || it.type != row.type } ?: true }
         if (changed.isNotEmpty()) {
             dao.upsertBlocks(rows)
-            dao.upsertEssays(listOf((dao.essay(essay.id) ?: stored).copy(editedAt = now)))
+            val wrote = changed.any { row -> (row.text.isNotBlank() && old[row.id]?.text != row.text) || (row.photo != null && row.id !in old) }
+            dao.upsertEssays(listOf((dao.essay(essay.id) ?: stored).let { it.copy(editedAt = now, sample = it.sample && !wrote) }))
             changed.forEach { row ->
                 old[row.id]?.takeIf { it.type != row.type }?.blockId?.let { queue(OutboxOp.DeleteBlock, it) }
                 queue(OutboxOp.SaveBlock, row.id)
@@ -125,9 +154,11 @@ class RoomLeafRepository(
      * Removal is its own call rather than read off a missing block in [updateEssay]: an editor still
      * holding an older list (a body just loaded from Notion) must never delete what it has not seen.
      */
-    override suspend fun removeBlocks(essayId: String, blockIds: Set<String>): Unit = essayWrites.withLock {
+    override suspend fun removeBlocks(essayId: String, blockIds: Set<String>): Unit = editing { write { remove(essayId, blockIds) } }
+
+    private suspend fun remove(essayId: String, blockIds: Set<String>) {
         val gone = dao.blocksOf(essayId).filter { it.id in blockIds }
-        if (gone.isEmpty()) return@withLock
+        if (gone.isEmpty()) return
         dao.deleteBlocks(gone.map { it.id })
         dao.essay(essayId)?.let { dao.upsertEssays(listOf(it.copy(editedAt = clock().toEpochMilli()))) }
         gone.forEach { row -> row.blockId?.let { queue(OutboxOp.DeleteBlock, it) } }
@@ -137,11 +168,13 @@ class RoomLeafRepository(
      * Notion has no call that moves a block, so the moved block is written again after its new neighbour
      * and the old one deleted; the new one goes out first, so a failure in between never loses the words.
      */
-    override suspend fun moveBlock(essayId: String, blockId: String, toIndex: Int): Unit = essayWrites.withLock {
+    override suspend fun moveBlock(essayId: String, blockId: String, toIndex: Int): Unit = editing { write { move(essayId, blockId, toIndex) } }
+
+    private suspend fun move(essayId: String, blockId: String, toIndex: Int) {
         val rows = dao.blocksOf(essayId)
-        val moved = rows.firstOrNull { it.id == blockId } ?: return@withLock
+        val moved = rows.firstOrNull { it.id == blockId } ?: return
         val reordered = BlockOrder.moveAt(rows, rows.indexOf(moved), toIndex)
-        if (reordered.map { it.id } == rows.map { it.id }) return@withLock
+        if (reordered.map { it.id } == rows.map { it.id }) return
         dao.upsertBlocks(reordered.mapIndexed { i, row -> row.copy(position = i) })
         dao.essay(essayId)?.let { dao.upsertEssays(listOf(it.copy(editedAt = clock().toEpochMilli()))) }
         // A block not in Notion yet is created at wherever it sits when its SaveBlock runs.
@@ -149,23 +182,26 @@ class RoomLeafRepository(
     }
 
     override suspend fun setCover(essayId: String, cover: Picture?) {
-        val stored = dao.essay(essayId) ?: return
         val url = when (cover) {
-            null -> null
-            is Picture.Local -> if (cover.uri.startsWith("content:")) withContext(Dispatchers.IO) { importPhoto(cover.uri) } ?: return else cover.uri
+            is Picture.Local -> if (cover.uri.startsWith("content:")) copied(cover.uri) ?: return else cover.uri
             is Picture.Remote -> cover.url
-            is Picture.Sample -> return dao.upsertEssays(listOf(stored.copy(sampleCover = cover.art.name)))
+            else -> null
         }
-        dao.upsertEssays(listOf(stored.copy(coverUrl = url, sampleCover = if (cover == null) null else stored.sampleCover, editedAt = clock().toEpochMilli())))
-        if (stored.sample) return
-        queue(OutboxOp.SaveCover, essayId)
+        write {
+            val stored = dao.essay(essayId) ?: return@write
+            if (cover is Picture.Sample) return@write dao.upsertEssays(listOf(stored.copy(sampleCover = cover.art.name)))
+            dao.upsertEssays(listOf(stored.copy(coverUrl = url, sampleCover = if (cover == null) null else stored.sampleCover, editedAt = clock().toEpochMilli())))
+            if (!stored.sample) queue(OutboxOp.SaveCover, essayId)
+        }
     }
 
-    override suspend fun deleteEssay(essayId: String): Unit = essayWrites.withLock {
-        val stored = dao.essay(essayId) ?: return@withLock
-        dao.deleteBlocksOf(listOf(essayId))
-        dao.deleteEssays(listOf(essayId))
-        stored.pageId?.let { queue(OutboxOp.DeleteEssay, it) }
+    override suspend fun deleteEssay(essayId: String): Unit = editing {
+        write {
+            val stored = dao.essay(essayId) ?: return@write
+            dao.deleteBlocksOf(listOf(essayId))
+            dao.deleteEssays(listOf(essayId))
+            stored.pageId?.let { queue(OutboxOp.DeleteEssay, it) }
+        }
     }
 
     override suspend fun copyToEssay(scribbleIds: Set<String>, essayId: String?): String {
@@ -202,14 +238,25 @@ class RoomLeafRepository(
      * may keep sending the content URI until it adopts the stored row, so a block already stored reuses
      * its copy instead of importing the photo again on every keystroke.
      */
-    private suspend fun EssayBlock.storedPhoto(stored: EssayBlockEntity?): EssayBlock {
+    private suspend fun EssayBlock.storedPhoto(): EssayBlock {
         val block = this as? EssayBlock.Photo ?: return this
         val local = block.picture as? Picture.Local ?: return this
         if (!local.uri.startsWith("content:")) return this
-        stored?.photo?.takeIf { it.startsWith("file:") }?.let { return block.copy(picture = Picture.Local(it)) }
-        val copy = withContext(Dispatchers.IO) { importPhoto(local.uri) } ?: return this
+        dao.block(id)?.photo?.takeIf { it.startsWith("file:") }?.let { return block.copy(picture = Picture.Local(it)) }
+        val copy = copied(local.uri) ?: return this
         return block.copy(picture = Picture.Local(copy))
     }
+
+    /** A copy in app storage; null when the picture cannot be read, which must not take the words down with it. */
+    private suspend fun copied(uri: String): String? = withContext(Dispatchers.IO) { runCatching { importPhoto(uri) }.getOrNull() }
+
+    /**
+     * The local change and its outbox op in one transaction. Apart, a crash in between left a change that
+     * was never sent and that the next pull wrote over; and leaving the screen must not cancel it half-way.
+     */
+    private suspend fun write(change: suspend () -> Unit) = withContext(NonCancellable) { dao.atomically(change) }
+
+    private suspend fun editing(change: suspend () -> Unit) = withContext(NonCancellable) { essayWrites.withLock { change() } }
 
     private suspend fun queue(op: String, target: String) {
         if (!isConnected()) return
