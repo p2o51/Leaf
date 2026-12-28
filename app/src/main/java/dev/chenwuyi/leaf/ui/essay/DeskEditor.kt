@@ -23,10 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -66,6 +62,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -190,6 +187,8 @@ internal fun DeskEditor(
     onRemoveBlock: (String) -> Unit,
     onOpenFile: (EssayBlock.Attachment) -> Unit,
     onSavePhoto: (EssayBlock.Photo) -> Unit,
+    // As in the block editor: a photo's delete is held back for an undo window, a run's lines are just gone.
+    onRemovePhoto: (String) -> Unit,
     onTabletMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -525,7 +524,7 @@ internal fun DeskEditor(
                 val id = viewing ?: return@PhotoViewer
                 viewing = null
                 parts = parts.filter { it !is DeskPart.Shown || it.block.id != id }
-                onRemoveBlock(id)
+                onRemovePhoto(id)
             },
         )
     }
@@ -646,7 +645,7 @@ private fun DeskBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") }
+        IconButton(onClick = onBack) { Icon(painterResource(R.drawable.ic_sym_back), "返回") }
         Segments(DeskFocusMode.entries, focus, { it.label }, onFocus)
         Toggle("打字机", typewriter, onTypewriter)
         Segments(DeskFont.entries, font, { it.label }, onFont)
@@ -656,12 +655,12 @@ private fun DeskBar(
         if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Box {
             var menu by remember { mutableStateOf(false) }
-            IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "更多") }
+            IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_sym_more_vertical), "更多") }
             DropdownMenu(menu, onDismissRequest = { menu = false }) {
                 StyleRule.entries.forEach { r ->
                     DropdownMenuItem(
                         text = { Text(r.label) },
-                        leadingIcon = { Box(Modifier.size(24.dp)) { if (r in rules) Icon(Icons.Rounded.Check, null) } },
+                        leadingIcon = { Box(Modifier.size(24.dp)) { if (r in rules) Icon(painterResource(R.drawable.ic_sym_check), null) } },
                         onClick = { onRule(r) },
                     )
                 }
