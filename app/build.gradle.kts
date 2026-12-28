@@ -52,7 +52,22 @@ android {
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 
+// The Android system the unit tests run on (sdk = [35]). Robolectric would download it from Maven while the tests
+// run, and one bad answer there failed 26 test classes in CI. Gradle gets it before they start instead, like
+// every other dependency, and keeps it in the cache CI already restores.
+// The version belongs to the Robolectric release (DefaultSdkProvider) and changes with it.
+val robolectricAndroid: Configuration by configurations.creating
+
+tasks.withType<Test>().configureEach {
+    jvmArgumentProviders += RobolectricOffline(robolectricAndroid)
+}
+
+class RobolectricOffline(@get:InputFiles @get:PathSensitive(PathSensitivity.NAME_ONLY) val jar: FileCollection) : CommandLineArgumentProvider {
+    override fun asArguments() = listOf("-Drobolectric.offline=true", "-Drobolectric.dependency.dir=${jar.singleFile.parent}")
+}
+
 dependencies {
+    robolectricAndroid(libs.robolectric.android) { isTransitive = false }
     val composeBom = platform(libs.compose.bom)
     implementation(composeBom)
     implementation(libs.compose.ui)
