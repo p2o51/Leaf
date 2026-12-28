@@ -76,7 +76,10 @@ import dev.chenwuyi.leaf.ui.home.EssayActions
 import dev.chenwuyi.leaf.ui.home.HomeDrawer
 import dev.chenwuyi.leaf.ui.home.HomePane
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
+import dev.chenwuyi.leaf.ui.settings.ConnectStep
 import dev.chenwuyi.leaf.ui.settings.SettingsScreen
+import dev.chenwuyi.leaf.data.sync.ConnectPhase
+import dev.chenwuyi.leaf.data.sync.SyncStatus
 import dev.chenwuyi.leaf.ui.settings.SettingsViewModel
 import dev.chenwuyi.leaf.ui.wall.WallActions
 import dev.chenwuyi.leaf.ui.wall.WallScreen
@@ -100,6 +103,25 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel) {
     val syncStatus by settings.status.collectAsStateWithLifecycle()
     // Saveable, so a theme switch or rotation keeps the page, menu or sheet open instead of dropping to home.
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    val connectPhase by settings.connectPhase.collectAsStateWithLifecycle()
+    val connectStep by settings.step.collectAsStateWithLifecycle()
+    // Once a database is picked, settings has nothing more to say: home takes over with its loading page.
+    // A connect that fails brings settings back, where the error is.
+    LaunchedEffect(connectPhase) { if (connectPhase != ConnectPhase.Idle) settingsOpen = false }
+    LaunchedEffect(connectStep) {
+        // The browser can come back to a Leaf that was started afresh, on home: say there why it did not work.
+        val error = when (val s = connectStep) {
+            is ConnectStep.Token -> s.error
+            is ConnectStep.Pick -> s.error
+        }
+        if (error != null) settingsOpen = true
+    }
+    val question by settings.question.collectAsStateWithLifecycle()
+    LaunchedEffect(question) { if (question != null) settingsOpen = true }
+    // The samples never show while Notion is loading, and an empty home while the first pull runs is a
+    // loading page, not "还没有随笔".
+    val loading = connectPhase == ConnectPhase.Preparing ||
+        (allScribbles.isEmpty() && allEssays.isEmpty() && (connectPhase == ConnectPhase.Pulling || (connection != null && syncStatus is SyncStatus.Running)))
 
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -136,6 +158,11 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel) {
         }
     }
 
+    val closeSettings = {
+        settingsOpen = false
+        settings.errorSeen()
+    }
+
     // The page that is drawn on top gets back first, so the handlers go from the bottom page up: the one
     // composed last wins. Pages follow the finger (predictive back); the menu and the sheet just close.
     // Lowest of all: with nothing else open, back on a filtered home goes back to everything.
@@ -148,7 +175,7 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel) {
     BackHandler(wall?.selecting == true && capture == null) { vm.stopSelecting() }
     BackHandler(menuOpen) { menuOpen = false }
     BackHandler(capture != null) { capture = null }
-    PagePredictiveBack(settingsOpen, settingsBack) { settingsOpen = false }
+    PagePredictiveBack(settingsOpen, settingsBack, closeSettings)
 
     val openEssay = allEssays.firstOrNull { it.id == openId }
     // Keep the wall's last state while it animates away, so the chips have somewhere to fly from.
@@ -247,18 +274,22 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel) {
                                                 vm::openEssay, { settingsOpen = true }, { scope.launch { drawer.open() } },
                                                 Modifier.fillMaxSize(),
                                                 actions = essayActions,
+                                                loading = loading,
                                             )
-                                            AddMenu(
-                                                menuOpen,
-                                                { menuOpen = it },
-                                                onAdd,
-                                                onHoldStart = {
-                                                    capture = Capture.Voice
-                                                    // Without the permission the sheet opens and its mic asks first.
-                                                    if (context.canRecord()) voice.press()
-                                                },
-                                                onHoldEnd = voice::lift,
-                                            )
+                                            // Nothing to add to while Notion is loading: what is written then could land in the samples about to go.
+                                            AnimatedVisibility(!loading, Modifier.fillMaxSize(), enter = fadeIn(LeafMotion.tool()), exit = fadeOut(LeafMotion.tool())) {
+                                                AddMenu(
+                                                    menuOpen,
+                                                    { menuOpen = it },
+                                                    onAdd,
+                                                    onHoldStart = {
+                                                        capture = Capture.Voice
+                                                        // Without the permission the sheet opens and its mic asks first.
+                                                        if (context.canRecord()) voice.press()
+                                                    },
+                                                    onHoldEnd = voice::lift,
+                                                )
+                                            }
                                         }
                                     },
                                     editorKey = openEssay?.id,
@@ -304,7 +335,7 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel) {
         )
         AnimatedVisibility(settingsOpen, enter = slideInHorizontally(LeafMotion.expressive()) { it }, exit = slideOutHorizontally(LeafMotion.tool()) { it }) {
             LaunchedEffect(Unit) { settingsBack.reset() }
-            SettingsScreen(settings, onClose = { settingsOpen = false }, Modifier.backPose(settingsBack))
+            SettingsScreen(settings, onClose = closeSettings, Modifier.backPose(settingsBack))
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 100.dp))
     }

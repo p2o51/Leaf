@@ -5,6 +5,7 @@ import dev.chenwuyi.leaf.data.notion.NotionException
 import dev.chenwuyi.leaf.data.notion.NotionFailure
 import dev.chenwuyi.leaf.data.notion.NotionOAuthRelay
 import dev.chenwuyi.leaf.data.settings.ConnectionStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -18,6 +19,9 @@ import kotlinx.coroutines.withContext
 class NotionAuth(private val store: ConnectionStore, private val relay: NotionOAuthRelay?) {
     private val mutex = Mutex()
 
+    /** A rotated pair the vault would not take. The old one is spent, so this copy is all there is. */
+    private var unsaved: Pair<NotionCredential, NotionCredential.OAuth>? = null
+
     /**
      * A token to retry with after [stale] was turned down, or null when there is none: a pasted
      * integration token cannot be refreshed, and a refresh token Notion no longer takes means signing in again.
@@ -26,17 +30,30 @@ class NotionAuth(private val store: ConnectionStore, private val relay: NotionOA
         val current = withContext(Dispatchers.IO) { store.credential() } ?: return@withLock null
         if (current.accessToken != stale) return@withLock current.accessToken
         val oauth = current as? NotionCredential.OAuth ?: return@withLock null
-        val tokens = try {
-            relay?.refresh(oauth.refreshToken) ?: return@withLock null
+        val fresh = unsaved?.takeIf { it.first == oauth }?.second ?: try {
+            val tokens = relay?.refresh(oauth.refreshToken) ?: return@withLock null
+            NotionCredential.OAuth(tokens.accessToken, tokens.refreshToken)
         } catch (failure: NotionException) {
-            if (failure.reason == NotionFailure.Unauthorized) return@withLock null
+            if (failure.reason == NotionFailure.Unauthorized) return@withLock newer(stale)
             throw failure
         }
-        val fresh = NotionCredential.OAuth(tokens.accessToken, tokens.refreshToken)
-        // Disconnected or signed in again meanwhile: the new pair belongs to nothing current, so this run stops.
-        if (!withContext(Dispatchers.IO) { store.replaceCredential(oauth, fresh) }) return@withLock null
-        tokens.accessToken
+        // Disconnected or signed in again meanwhile: the new pair belongs to nothing current.
+        val replaced = try {
+            withContext(Dispatchers.IO) { store.replaceCredential(oauth, fresh) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The Keystore or the disk refused. The new token still works, so this run goes on with it.
+            unsaved = oauth to fresh
+            return@withLock fresh.accessToken
+        }
+        unsaved = null
+        if (replaced) fresh.accessToken else newer(stale)
     }
+
+    /** What signing in again put in the vault while a refresh of [stale] was out; null when nothing did. */
+    private suspend fun newer(stale: String): String? =
+        withContext(Dispatchers.IO) { store.credential() }?.accessToken?.takeIf { it != stale }
 
     /** Runs [block] with the current token, and once more with a refreshed one if Notion answers 401. */
     suspend fun <T> withToken(token: String, block: suspend (String) -> T): T = try {

@@ -60,10 +60,10 @@ sealed interface NotionCredential {
         fun decode(stored: String): NotionCredential {
             // An integration token never starts with a brace (ntn_… / secret_…).
             if (!stored.startsWith("{")) return Integration(stored)
-            val json = try { JSONObject(stored) } catch (_: JSONException) { throw IOException("连接凭据不可用，请重新连接 Notion") }
+            val json = try { JSONObject(stored) } catch (_: JSONException) { throw IOException("登录信息读不出来，请重新登录") }
             val access = json.optString("access")
             val refresh = json.optString("refresh")
-            if (json.optString("kind") != "oauth" || access.isBlank() || refresh.isBlank()) throw IOException("连接凭据不可用，请重新连接 Notion")
+            if (json.optString("kind") != "oauth" || access.isBlank() || refresh.isBlank()) throw IOException("登录信息读不出来，请重新登录")
             return OAuth(access, refresh)
         }
     }

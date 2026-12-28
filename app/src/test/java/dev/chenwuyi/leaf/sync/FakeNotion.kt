@@ -8,7 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Just enough of the Notion API for Leaf's sync: pages hold top-level blocks, rows live in one data source. */
-class FakeNotion : Dispatcher() {
+class FakeNotion(private val sourceId: String = "ds", private val sourceName: String = "随笔库") : Dispatcher() {
     data class Block(val id: String, var json: JSONObject)
 
     val children = mutableMapOf<String, MutableList<Block>>()
@@ -21,6 +21,27 @@ class FakeNotion : Dispatcher() {
 
     /** Runs while an append is in flight, before Notion answers: for edits that race a push. */
     var duringAppend: () -> Unit = {}
+
+    /** Turns a request (method, path) down with this status, or null to answer it as usual. */
+    var refuse: (method: String, path: String) -> Int? = { _, _ -> null }
+
+    /** Seconds sent as Retry-After with a refusal. */
+    var retryAfter: Int? = null
+
+    /** When set, writing to or after a block that is not there is turned down, as Notion does with a deleted one. */
+    var strict = false
+
+    private fun has(blockId: String) = children.values.any { list -> list.any { it.id == blockId } }
+
+    private fun missing() = MockResponse().setResponseCode(404).setBody("""{"object":"error","code":"object_not_found"}""")
+
+    /** The words on a page, in order. */
+    fun texts(pageId: String): List<String> = children[pageId].orEmpty().map { b ->
+        val type = b.json.getString("type")
+        val value = b.json.optJSONObject(type) ?: return@map type
+        val rich = value.optJSONArray("rich_text") ?: value.optJSONArray("caption") ?: JSONArray()
+        (0 until rich.length()).joinToString("") { i -> rich.getJSONObject(i).let { it.optString("plain_text").ifEmpty { it.optJSONObject("text")?.optString("content").orEmpty() } } }
+    }
 
     fun paragraph(id: String, text: String, color: String = "default", created: String = "2026-10-20T01:00:00.000Z") = Block(id, JSONObject()
         .put("object", "block").put("id", id).put("type", "paragraph").put("created_time", created)
@@ -46,7 +67,14 @@ class FakeNotion : Dispatcher() {
         validToken?.let { valid ->
             if (request.getHeader("Authorization") != "Bearer $valid") return MockResponse().setResponseCode(401).setBody("""{"object":"error","code":"unauthorized"}""")
         }
+        refuse(request.method!!, path)?.let { code ->
+            return MockResponse().setResponseCode(code).setBody("""{"object":"error"}""").apply { retryAfter?.let { setHeader("Retry-After", it) } }
+        }
         val parts = path.split('/')
+        if (strict && request.method == "PATCH" && parts[0] == "blocks") {
+            val target = if (parts.size == 2) parts[1] else body?.optJSONObject("position")?.optJSONObject("after_block")?.optString("id")
+            if (target != null && !has(target)) return missing()
+        }
         return when {
             request.method == "GET" && parts[0] == "blocks" && parts.getOrNull(2) == "children" ->
                 ok(JSONObject().put("results", JSONArray(children[parts[1]].orEmpty().map { it.json })).put("has_more", false))
@@ -91,8 +119,8 @@ class FakeNotion : Dispatcher() {
     }
 
     /** The one data source, already carrying every field Leaf needs, so connecting adds none. */
-    fun dataSource(): JSONObject = JSONObject().put("object", "data_source").put("id", "ds")
-        .put("title", JSONArray().put(JSONObject().put("plain_text", "随笔库")))
+    fun dataSource(): JSONObject = JSONObject().put("object", "data_source").put("id", sourceId)
+        .put("title", JSONArray().put(JSONObject().put("plain_text", sourceName)))
         .put("properties", JSONObject()
             .put("Name", JSONObject().put("id", "title").put("name", "Name").put("type", "title"))
             .put("类型", JSONObject().put("id", "t").put("name", "类型").put("type", "select"))
