@@ -452,7 +452,7 @@ final class DeskController: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
             focus = settings.focus == .sentence ? DeskFocus.sentence(text, caret) : DeskFocus.paragraph(text, caret)
         }
         let dim: CGFloat = 0.28
-        if focus != nil { layout.addRenderingAttribute(.foregroundColor, value: ink.withAlphaComponent(dim), for: whole) }
+        if focus != nil { layout.addRenderingAttribute(.foregroundColor, value: ink.faded(dim), for: whole) }
 
         // Pasted words keep their colour; outside the focus they fade like everything else.
         var pastedRuns: [Range<Int>] = []
@@ -472,11 +472,11 @@ final class DeskController: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
             for run in pastedRuns {
                 let inside = max(run.lowerBound, focus.lowerBound)..<max(max(run.lowerBound, focus.lowerBound), min(run.upperBound, focus.upperBound))
                 if inside.isEmpty {
-                    add(layout, content, .foregroundColor, pasted.withAlphaComponent(dim), run)
+                    add(layout, content, .foregroundColor, pasted.faded(dim), run)
                 } else {
-                    if run.lowerBound < inside.lowerBound { add(layout, content, .foregroundColor, pasted.withAlphaComponent(dim), run.lowerBound..<inside.lowerBound) }
+                    if run.lowerBound < inside.lowerBound { add(layout, content, .foregroundColor, pasted.faded(dim), run.lowerBound..<inside.lowerBound) }
                     add(layout, content, .foregroundColor, pasted, inside)
-                    if inside.upperBound < run.upperBound { add(layout, content, .foregroundColor, pasted.withAlphaComponent(dim), inside.upperBound..<run.upperBound) }
+                    if inside.upperBound < run.upperBound { add(layout, content, .foregroundColor, pasted.faded(dim), inside.upperBound..<run.upperBound) }
                 }
             }
         } else {
@@ -588,6 +588,18 @@ final class DeskController: NSObject, NSTextViewDelegate, NSTextStorageDelegate 
             storage.addAttribute(.attachment, value: a, range: NSRange(location: i, length: 1))
             loading = false
             return
+        }
+    }
+}
+
+private extension NSColor {
+    /// Fainter, and still the light or dark kind by itself: withAlphaComponent settles on whichever is
+    /// current when it is called, which left black words on the dark page.
+    func faded(_ alpha: CGFloat) -> NSColor {
+        NSColor(name: nil) { appearance in
+            var out = self
+            appearance.performAsCurrentDrawingAppearance { out = self.usingColorSpace(.sRGB)?.withAlphaComponent(alpha) ?? self.withAlphaComponent(alpha) }
+            return out
         }
     }
 }
