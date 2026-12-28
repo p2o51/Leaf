@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -21,7 +22,17 @@ class PhotoStore(context: Context, private val http: OkHttpClient = OkHttpClient
     private val dir = File(app.filesDir, "photos")
 
     /** Returns a file:// URI for the stored copy, or null when the image cannot be read. */
-    fun import(source: String): String? {
+    fun import(source: String): String? = try {
+        copyIn(source)
+    } catch (_: IOException) {
+        // The picker's file can be gone, or its provider unable to serve it; the photo is then not added,
+        // and Leaf stays open.
+        null
+    } catch (_: SecurityException) {
+        null
+    }
+
+    private fun copyIn(source: String): String? {
         val uri = Uri.parse(source)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         // A bounds-only decode always returns null, so the stream itself says whether the image is readable.
