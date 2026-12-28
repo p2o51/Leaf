@@ -19,8 +19,10 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -71,9 +73,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -103,6 +107,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -126,6 +131,7 @@ import dev.chenwuyi.leaf.data.Picture
 import dev.chenwuyi.leaf.data.Scribble
 import dev.chenwuyi.leaf.data.WallRules
 import dev.chenwuyi.leaf.data.sync.SyncStatus
+import dev.chenwuyi.leaf.ui.component.ClearOfBars
 import dev.chenwuyi.leaf.ui.component.InputMode
 import dev.chenwuyi.leaf.ui.component.PictureView
 import dev.chenwuyi.leaf.ui.component.TagChip
@@ -158,7 +164,7 @@ data class EditorSync(val connected: Boolean, val status: SyncStatus = SyncStatu
  * rules, by a long press; a long press on a photo that does not move opens its menu instead. On a phone
  * a floating bar sits above the keyboard; a wide pane keeps the same tools in a side panel.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun EssayEditor(
     essay: Essay,
@@ -348,6 +354,10 @@ fun EssayEditor(
     val showTitle by remember { derivedStateOf { list.firstVisibleItemIndex >= 2 } }
     val fill by animateFloatAsState(solid, LeafMotion.effects(), label = "bar")
 
+    // The floating tools' height, card and all: the line being written stays above them, and the last block
+    // can always be scrolled clear of them.
+    var toolsPx by remember { mutableIntStateOf(0) }
+
     BoxWithConstraints(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
         // A wide editor pane (a tablet's, beside the list) keeps Craft's side panel instead of the floating bar.
         val wide = maxWidth >= SidePanelFrom
@@ -356,159 +366,171 @@ fun EssayEditor(
             Column(Modifier.weight(1f).fillMaxHeight().windowInsetsPadding(WindowInsets.ime)) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     val navBottom = if (keyboardUp) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                    LazyColumn(
-                        Modifier.fillMaxSize(),
-                        state = list,
-                        contentPadding = PaddingValues(bottom = navBottom + if (wide) 40.dp else 120.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (cover != null) {
-                            item(key = "cover") {
-                                CoverImage(cover, statusTop + CoverHeight, onPick = { pickCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, onRemove = { onCover(null) })
-                            }
-                        } else {
-                            item(key = "top") { Spacer(Modifier.height(statusTop + barHeight - 10.dp)) }
-                        }
-                        item(key = "title") {
-                            Readable(Modifier.padding(top = if (cover != null) 14.dp else 0.dp)) {
-                                PlainField(draft.title, "标题", EssayHeadlineStyle, Modifier.onFocusChanged { if (it.isFocused) focused = null }) {
-                                    edit(draft.copy(title = it.replace("\n", "")))
-                                }
-                            }
-                        }
-                        item(key = "meta") {
-                            Readable(Modifier.padding(bottom = 14.dp)) {
-                                MetaLine(essay, sync, flash)
-                            }
-                        }
-                        items(draft.blocks, key = { it.id }) { block ->
-                            val requester = remember(block.id) { FocusRequester().also { requesters[block.id] = it } }
-                            val track = Modifier.focusRequester(requester).onFocusChanged {
-                                if (it.isFocused) focused = block.id
-                                if (!it.isFocused && captioning == block.id && (block as? EssayBlock.Photo)?.caption.isNullOrEmpty()) captioning = null
-                            }
-                            val dragging = drag.draggingId == block.id
-                            val lift = if (dragging) {
-                                Modifier.zIndex(1f).graphicsLayer {
-                                    translationY = drag.offset
-                                    scaleX = 1.02f
-                                    scaleY = 1.02f
-                                    shadowElevation = 12.dp.toPx()
-                                    shape = RoundedCornerShape(18.dp)
-                                    clip = false
+                    val tools = with(density) { toolsPx.toDp() }
+                    val clearOfBars = remember(barPx, wide) { ClearOfBars({ barPx }, { if (wide) 0f else toolsPx.toFloat() }) }
+                    // The style card opens over the lower half of the page; the paragraph it is for moves up from under it.
+                    LaunchedEffect(panel, toolsPx) {
+                        val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == focused }
+                        if (wide || panel != ToolPanel.Style || item == null) return@LaunchedEffect
+                        val under = item.offset + item.size - (list.layoutInfo.viewportSize.height - toolsPx)
+                        val room = item.offset - barPx
+                        if (under > 0 && room > 0) list.animateScrollBy(minOf(under.toFloat(), room), LeafMotion.still())
+                    }
+                    CompositionLocalProvider(LocalBringIntoViewSpec provides clearOfBars) {
+                        LazyColumn(
+                            Modifier.fillMaxSize(),
+                            state = list,
+                            contentPadding = PaddingValues(bottom = if (wide) navBottom + 40.dp else maxOf(navBottom + 120.dp, tools + 16.dp)),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (cover != null) {
+                                item(key = "cover") {
+                                    CoverImage(cover, statusTop + CoverHeight, onPick = { pickCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, onRemove = { onCover(null) })
                                 }
                             } else {
-                                // Blocks re-flow (Enter splitting a paragraph, a neighbour swapping under a drag) in the
-                                // still tempo: no bounce under the text while writing.
-                                Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = LeafMotion.still())
+                                item(key = "top") { Spacer(Modifier.height(statusTop + barHeight - 10.dp)) }
                             }
-                            // Photos and rules move on a long press; text keeps its long press for selecting words.
-                            val longPressDrag = if (block is EssayBlock.Photo || (block is EssayBlock.Other && BlockOrder.movable(block))) {
-                                Modifier.pointerInput(block.id) {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { startDrag(block.id) },
-                                        onDragEnd = { if (!endDrag() && block is EssayBlock.Photo) captioning = MenuFor + block.id },
-                                        onDragCancel = { endDrag() },
-                                    ) { change, amount ->
-                                        change.consume()
-                                        dragBy(amount.y)
+                            item(key = "title") {
+                                Readable(Modifier.padding(top = if (cover != null) 14.dp else 0.dp)) {
+                                    PlainField(draft.title, "标题", EssayHeadlineStyle, Modifier.onFocusChanged { if (it.isFocused) focused = null }) {
+                                        edit(draft.copy(title = it.replace("\n", "")))
                                     }
                                 }
-                            } else {
-                                Modifier
                             }
-                            Readable(lift) {
-                                when (block) {
-                                    is EssayBlock.Paragraph -> TextBlock(
-                                        block,
-                                        if (block.type == "numbered_list_item") EditorEdits.numberOf(draft, block.id) else 0,
-                                        track.onPreviewKeyEvent { key ->
-                                            // Backspace on an empty block removes it and steps back, as in Craft.
-                                            val removing = key.type == KeyEventType.KeyDown && key.key == Key.Backspace && block.text.isEmpty() && draft.blocks.size > 1
-                                            if (removing) {
-                                                focusNext = EditorEdits.before(draft, block.id)
-                                                draft = EditorEdits.remove(draft, block.id)
-                                                lastEdit = System.currentTimeMillis()
-                                                onRemoveBlock(block.id)
+                            item(key = "meta") {
+                                Readable(Modifier.padding(bottom = 14.dp)) {
+                                    MetaLine(essay, sync, flash)
+                                }
+                            }
+                            items(draft.blocks, key = { it.id }) { block ->
+                                val requester = remember(block.id) { FocusRequester().also { requesters[block.id] = it } }
+                                val track = Modifier.focusRequester(requester).onFocusChanged {
+                                    if (it.isFocused) focused = block.id
+                                    if (!it.isFocused && captioning == block.id && (block as? EssayBlock.Photo)?.caption.isNullOrEmpty()) captioning = null
+                                }
+                                val dragging = drag.draggingId == block.id
+                                val lift = if (dragging) {
+                                    Modifier.zIndex(1f).graphicsLayer {
+                                        translationY = drag.offset
+                                        scaleX = 1.02f
+                                        scaleY = 1.02f
+                                        shadowElevation = 12.dp.toPx()
+                                        shape = RoundedCornerShape(18.dp)
+                                        clip = false
+                                    }
+                                } else {
+                                    // Blocks re-flow (Enter splitting a paragraph, a neighbour swapping under a drag) in the
+                                    // still tempo: no bounce under the text while writing.
+                                    Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = LeafMotion.still())
+                                }
+                                // Photos and rules move on a long press; text keeps its long press for selecting words.
+                                val longPressDrag = if (block is EssayBlock.Photo || (block is EssayBlock.Other && BlockOrder.movable(block))) {
+                                    Modifier.pointerInput(block.id) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = { startDrag(block.id) },
+                                            onDragEnd = { if (!endDrag() && block is EssayBlock.Photo) captioning = MenuFor + block.id },
+                                            onDragCancel = { endDrag() },
+                                        ) { change, amount ->
+                                            change.consume()
+                                            dragBy(amount.y)
+                                        }
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                                Readable(lift) {
+                                    when (block) {
+                                        is EssayBlock.Paragraph -> TextBlock(
+                                            block,
+                                            if (block.type == "numbered_list_item") EditorEdits.numberOf(draft, block.id) else 0,
+                                            track.onPreviewKeyEvent { key ->
+                                                // Backspace on an empty block removes it and steps back, as in Craft.
+                                                val removing = key.type == KeyEventType.KeyDown && key.key == Key.Backspace && block.text.isEmpty() && draft.blocks.size > 1
+                                                if (removing) {
+                                                    focusNext = EditorEdits.before(draft, block.id)
+                                                    draft = EditorEdits.remove(draft, block.id)
+                                                    lastEdit = System.currentTimeMillis()
+                                                    onRemoveBlock(block.id)
+                                                }
+                                                removing
+                                            },
+                                        ) { text ->
+                                            val (next, split) = EditorEdits.typed(draft, block.id, text, newId)
+                                            edit(next)
+                                            if (split != null) focusNext = split
+                                        }
+                                        is EssayBlock.Photo -> PhotoBlock(
+                                            block,
+                                            captionOpen = captioning == block.id || block.caption.isNotEmpty(),
+                                            menuOpen = captioning == MenuFor + block.id,
+                                            pictureModifier = longPressDrag.pointerInput(block.id) {
+                                                // Only a short tap opens it: a held press belongs to the drag and the menu.
+                                                detectTapGestures(onPress = {
+                                                    val at = System.currentTimeMillis()
+                                                    if (tryAwaitRelease() && System.currentTimeMillis() - at < viewConfiguration.longPressTimeoutMillis) viewing = block.id
+                                                })
+                                            },
+                                            captionModifier = track,
+                                            onMenuDismiss = { captioning = null },
+                                            onCaptionStart = {
+                                                captioning = block.id
+                                                focusNext = block.id
+                                            },
+                                            onCaption = { caption -> setCaption(block.id, caption) },
+                                            onSave = {
+                                                captioning = null
+                                                onSavePhoto(block)
+                                            },
+                                            onRemove = {
+                                                captioning = null
+                                                removePhoto(block.id)
+                                            },
+                                        )
+                                        is EssayBlock.SyncedScribble -> SyncedScribbleBlock(byId[block.scribbleId])
+                                        is EssayBlock.Attachment -> AttachmentBlock(block) { onOpenFile(block) }
+                                        is EssayBlock.Other -> when (block.type) {
+                                            EssayBlock.Divider -> HorizontalDivider(
+                                                longPressDrag.fillMaxWidth().padding(vertical = 14.dp),
+                                                thickness = 1.dp,
+                                                // Paperleaf's rule token, the one hairline it keeps.
+                                                color = MaterialTheme.colorScheme.outlineVariant,
+                                            )
+                                            // The bar's 目录 key is the one way to the outline; a second key in the text
+                                            // only made two of them. The block stays in Notion, untouched.
+                                            EssayBlock.TableOfContents -> Unit
+                                            else -> Text(
+                                                "Notion 里的「${block.type}」块，Leaf 先不改它",
+                                                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(14.dp),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    // The text block being edited shows its handle in the margin; dragging it moves the block.
+                                    // One holding more in Notion than Leaf can write back (children, formatting) has none.
+                                    if (block is EssayBlock.Paragraph && BlockOrder.movable(block)) {
+                                        val handle by animateFloatAsState(if (focused == block.id || dragging) 1f else 0f, LeafMotion.effects(), label = "handle")
+                                        if (handle > 0f) {
+                                            Box(
+                                                Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .offset(x = (-26).dp, y = if (block.type.startsWith("heading")) 10.dp else 4.dp)
+                                                    .size(24.dp, 28.dp)
+                                                    .graphicsLayer { alpha = handle }
+                                                    .pointerInput(block.id) {
+                                                        detectDragGestures(
+                                                            onDragStart = { startDrag(block.id) },
+                                                            onDragEnd = { endDrag() },
+                                                            onDragCancel = { endDrag() },
+                                                        ) { change, amount ->
+                                                            change.consume()
+                                                            dragBy(amount.y)
+                                                        }
+                                                    },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(painterResource(R.drawable.ic_sym_drag_indicator), "拖动这一段", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
-                                            removing
-                                        },
-                                    ) { text ->
-                                        val (next, split) = EditorEdits.typed(draft, block.id, text, newId)
-                                        edit(next)
-                                        if (split != null) focusNext = split
-                                    }
-                                    is EssayBlock.Photo -> PhotoBlock(
-                                        block,
-                                        captionOpen = captioning == block.id || block.caption.isNotEmpty(),
-                                        menuOpen = captioning == MenuFor + block.id,
-                                        pictureModifier = longPressDrag.pointerInput(block.id) {
-                                            // Only a short tap opens it: a held press belongs to the drag and the menu.
-                                            detectTapGestures(onPress = {
-                                                val at = System.currentTimeMillis()
-                                                if (tryAwaitRelease() && System.currentTimeMillis() - at < viewConfiguration.longPressTimeoutMillis) viewing = block.id
-                                            })
-                                        },
-                                        captionModifier = track,
-                                        onMenuDismiss = { captioning = null },
-                                        onCaptionStart = {
-                                            captioning = block.id
-                                            focusNext = block.id
-                                        },
-                                        onCaption = { caption -> setCaption(block.id, caption) },
-                                        onSave = {
-                                            captioning = null
-                                            onSavePhoto(block)
-                                        },
-                                        onRemove = {
-                                            captioning = null
-                                            removePhoto(block.id)
-                                        },
-                                    )
-                                    is EssayBlock.SyncedScribble -> SyncedScribbleBlock(byId[block.scribbleId])
-                                    is EssayBlock.Attachment -> AttachmentBlock(block) { onOpenFile(block) }
-                                    is EssayBlock.Other -> when (block.type) {
-                                        EssayBlock.Divider -> HorizontalDivider(
-                                            longPressDrag.fillMaxWidth().padding(vertical = 14.dp),
-                                            thickness = 1.dp,
-                                            // Paperleaf's rule token, the one hairline it keeps.
-                                            color = MaterialTheme.colorScheme.outlineVariant,
-                                        )
-                                        // The bar's 目录 key is the one way to the outline; a second key in the text
-                                        // only made two of them. The block stays in Notion, untouched.
-                                        EssayBlock.TableOfContents -> Unit
-                                        else -> Text(
-                                            "Notion 里的「${block.type}」块，Leaf 先不改它",
-                                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(14.dp),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                                // The text block being edited shows its handle in the margin; dragging it moves the block.
-                                // One holding more in Notion than Leaf can write back (children, formatting) has none.
-                                if (block is EssayBlock.Paragraph && BlockOrder.movable(block)) {
-                                    val handle by animateFloatAsState(if (focused == block.id || dragging) 1f else 0f, LeafMotion.effects(), label = "handle")
-                                    if (handle > 0f) {
-                                        Box(
-                                            Modifier
-                                                .align(Alignment.TopStart)
-                                                .offset(x = (-26).dp, y = if (block.type.startsWith("heading")) 10.dp else 4.dp)
-                                                .size(24.dp, 28.dp)
-                                                .graphicsLayer { alpha = handle }
-                                                .pointerInput(block.id) {
-                                                    detectDragGestures(
-                                                        onDragStart = { startDrag(block.id) },
-                                                        onDragEnd = { endDrag() },
-                                                        onDragCancel = { endDrag() },
-                                                    ) { change, amount ->
-                                                        change.consume()
-                                                        dragBy(amount.y)
-                                                    }
-                                                },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(painterResource(R.drawable.ic_sym_drag_indicator), "拖动这一段", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
                                 }
@@ -534,7 +556,7 @@ fun EssayEditor(
                         // inset; it moves on the grid's spring rather than jumping.
                         val barNav by animateDpAsState(if (panel == ToolPanel.Insert) 0.dp else navBottom, LeafMotion.tool(), label = "barNav")
                         Column(
-                            Modifier.align(Alignment.BottomCenter).padding(bottom = barNav).padding(horizontal = 12.dp, vertical = 10.dp),
+                            Modifier.align(Alignment.BottomCenter).onSizeChanged { toolsPx = it.height }.padding(bottom = barNav).padding(horizontal = 12.dp, vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
