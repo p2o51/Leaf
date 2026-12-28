@@ -1,11 +1,16 @@
 package dev.chenwuyi.leaf.ui.home
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,10 +70,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import dev.chenwuyi.leaf.R
@@ -184,8 +191,8 @@ fun HomePane(
         state = bar,
         inputField = inputField,
         // The open search page is a page, so it is paper: its cards and scribbles sit on paper-container
-        // and would vanish on paper-high.
-        colors = SearchBarDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+        // and would vanish on paper-high. No rule under the field either: Paperleaf parts things by space.
+        colors = SearchBarDefaults.colors(containerColor = MaterialTheme.colorScheme.surface, dividerColor = Color.Transparent),
     ) {
         SearchResults(
             query = text.text.toString(),
@@ -260,10 +267,12 @@ private fun SearchField(text: TextFieldState, bar: SearchBarState, onOpenDrawer:
     val scope = rememberCoroutineScope()
     val expanded = bar.targetValue == SearchBarValue.Expanded
     val turn by animateFloatAsState(if (expanded) 1f else 0f, LeafMotion.fast(), label = "lead")
+    val keyboard = LocalSoftwareKeyboardController.current
     SearchBarDefaults.InputField(
         textFieldState = text,
         searchBarState = bar,
-        onSearch = {},
+        // The results are already there as you type; the key only puts the keyboard away.
+        onSearch = { keyboard?.hide() },
         placeholder = { Text("搜索随笔和涂鸦") },
         leadingIcon = {
             // Collapsed, the leading icon opens the drawer, as in Keep; open, it turns into back. The drawer
@@ -276,7 +285,15 @@ private fun SearchField(text: TextFieldState, bar: SearchBarState, onOpenDrawer:
             }
         },
         trailingIcon = if (expanded) {
-            { if (text.text.isNotEmpty()) IconButton(onClick = { text.setTextAndPlaceCursorAtEnd("") }) { Icon(painterResource(R.drawable.ic_sym_close), "清空") } }
+            {
+                AnimatedVisibility(
+                    text.text.isNotEmpty(),
+                    enter = fadeIn(LeafMotion.effects()) + scaleIn(LeafMotion.livelyFast(), initialScale = 0.8f),
+                    exit = fadeOut(LeafMotion.effects()) + scaleOut(LeafMotion.livelyFast(), targetScale = 0.8f),
+                ) {
+                    IconButton(onClick = { text.setTextAndPlaceCursorAtEnd("") }) { Icon(painterResource(R.drawable.ic_sym_close), "清空") }
+                }
+            }
         } else {
             null
         },
