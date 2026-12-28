@@ -164,12 +164,12 @@ fun HomePane(
             }
             if (all && sorted.isEmpty()) {
                 item(key = "empty", span = StaggeredGridItemSpan.FullLine) {
-                    Text("还没有随笔。点右下角的 + 写第一篇。", Modifier.padding(6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("还没有随笔。点右下角的 + 写第一篇。", Modifier.padding(start = 4.dp, top = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (!all && scribbles.isEmpty() && sorted.isEmpty()) {
                 item(key = "empty-filter", span = StaggeredGridItemSpan.FullLine) {
-                    Text("这里现在是空的", Modifier.padding(6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("这里现在是空的", Modifier.padding(start = 4.dp, top = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             items(sorted, key = { it.id }) { e ->
@@ -212,7 +212,7 @@ fun HomePane(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 private fun LazyStaggeredGridScope.loadingItems(columns: Int) {
     item(key = "loading-line", span = StaggeredGridItemSpan.FullLine) {
-        Row(Modifier.padding(start = 6.dp, top = 4.dp, bottom = 4.dp).animateItem(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp).animateItem(), verticalAlignment = Alignment.CenterVertically) {
             LoadingIndicator(Modifier.size(28.dp))
             Spacer(Modifier.width(10.dp))
             Text("正在从 Notion 取回随笔和涂鸦…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -313,7 +313,7 @@ private fun SearchResults(query: String, scribbles: List<Scribble>, essays: List
 @Composable
 private fun FilterTitle(filter: HomeFilter, modifier: Modifier = Modifier) {
     val tones = LocalNotionTones.current
-    Row(modifier.padding(start = 6.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         when (filter) {
             is HomeFilter.ByColor -> {
                 Box(Modifier.size(22.dp).clip(CircleShape).background(tones.fill(filter.color)))
