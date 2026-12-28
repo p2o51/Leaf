@@ -73,6 +73,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
@@ -240,6 +241,7 @@ internal fun DeskEditor(
     var pasting by remember { mutableStateOf(false) }
     var barShown by remember { mutableStateOf(true) }
     var viewing by remember(essay.id) { mutableStateOf<String?>(null) }
+    val focusManager = LocalFocusManager.current
     val newId = { UUID.randomUUID().toString() }
 
     // Lays the page out from [from]: a run whose text is unchanged keeps its cursor and marks.
@@ -502,7 +504,11 @@ internal fun DeskEditor(
                         is DeskPart.Shown -> {
                             val faded = focusMode != DeskFocusMode.Off && active != null
                             Box(Modifier.graphicsLayer { alpha = if (faded) FadedAlpha + 0.2f else 1f }) {
-                                ShownBlock(part.block, scribbles, body, quiet, onOpenFile) { viewing = it }
+                                ShownBlock(part.block, scribbles, body, quiet, onOpenFile) {
+                                    // Otherwise the cursor's handle floats over the photo and keys still type under it.
+                                    focusManager.clearFocus()
+                                    viewing = it
+                                }
                             }
                         }
                     }

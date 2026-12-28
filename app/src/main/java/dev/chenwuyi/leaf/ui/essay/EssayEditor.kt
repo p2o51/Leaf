@@ -489,7 +489,11 @@ fun EssayEditor(
                                                 // Only a short tap opens it: a held press belongs to the drag and the menu.
                                                 detectTapGestures(onPress = {
                                                     val at = System.currentTimeMillis()
-                                                    if (tryAwaitRelease() && System.currentTimeMillis() - at < viewConfiguration.longPressTimeoutMillis) viewing = block.id
+                                                    if (tryAwaitRelease() && System.currentTimeMillis() - at < viewConfiguration.longPressTimeoutMillis) {
+                                                        // As with the outline: the cursor's handle would float over the photo.
+                                                        focusManager.clearFocus()
+                                                        viewing = block.id
+                                                    }
                                                 })
                                             },
                                             captionModifier = track,
