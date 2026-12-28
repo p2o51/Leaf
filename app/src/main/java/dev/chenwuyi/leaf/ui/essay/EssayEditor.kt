@@ -1104,8 +1104,9 @@ private fun ScribblePicker(open: Boolean, scribbles: List<Scribble>, onDismiss: 
             open,
             // A writing width on tablets, as the capture sheet has, instead of edge to edge.
             Modifier.align(Alignment.BottomCenter).widthIn(max = 640.dp),
-            enter = fadeIn(LeafMotion.effects()) + expandVertically(LeafMotion.still(), expandFrom = Alignment.Bottom),
-            exit = fadeOut(LeafMotion.effects()) + shrinkVertically(LeafMotion.still(), shrinkTowards = Alignment.Bottom),
+            // The sheet slides as one piece: unrolled from its bottom edge it had a square top and no title until the end.
+            enter = slideInVertically(LeafMotion.still()) { it },
+            exit = slideOutVertically(LeafMotion.still()) { it },
         ) {
             Column(
                 Modifier
