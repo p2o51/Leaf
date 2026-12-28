@@ -56,7 +56,7 @@ class SyncEngineTest {
 
     @Test
     fun should_append_a_coloured_paragraph_and_keep_its_block_id_when_a_scribble_is_added() = runBlocking {
-        val s = repo.addScribble("好的工具应该安静", NotionColor.Yellow)
+        val s = repo.addScribble("好的工具应该安静", NotionColor.Yellow)!!
         engine.run(pull = false)
         val sent = fake.children.getValue("wall").single().json
         assertEquals("yellow_background", sent.getJSONObject("paragraph").getString("color"))
@@ -122,7 +122,7 @@ class SyncEngineTest {
         db.dao().upsertEssays(listOf(EssayEntity("e1", "p1", "东京第三天", "default", false, 0, bodyLoaded = true)))
         db.dao().upsertBlocks(listOf(EssayBlockEntity("k1", "e1", 0, "x1", "paragraph", "早上", "default")))
         fake.children["p1"] = mutableListOf(fake.paragraph("x1", "早上"), fake.paragraph("x2", "Notion 里后加的"))
-        val s = repo.addScribble("便利店灯光", NotionColor.Orange)
+        val s = repo.addScribble("便利店灯光", NotionColor.Orange)!!
         repo.copyToEssay(setOf(s.id), "e1")
         engine.run(pull = false)
 

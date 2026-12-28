@@ -31,6 +31,7 @@ class RoomLeafRepository(
     private val isConnected: () -> Boolean,
     private val requestSync: () -> Unit,
     private val importPhoto: (String) -> String? = { it },
+    private val canReadPhoto: (String) -> Boolean = { true },
     private val loadBody: suspend (essayId: String) -> Unit = {},
     private val refreshBody: suspend (essayId: String) -> Unit = {},
     private val freshFileUrl: suspend (notionBlockId: String) -> String? = { null },
@@ -58,8 +59,10 @@ class RoomLeafRepository(
         }
     }
 
-    override suspend fun addScribble(text: String, color: NotionColor, photo: Picture?): Scribble = withContext(NonCancellable) {
-        val stored = (photo as? Picture.Local)?.let { copied(it.uri)?.let(Picture::Local) } ?: photo
+    override suspend fun addScribble(text: String, color: NotionColor, photo: Picture?): Scribble? = withContext(NonCancellable) {
+        // Keeping the link to a photo that cannot be copied would leave a blank picture on the wall for good.
+        val stored = if (photo is Picture.Local) copied(photo.uri)?.let(Picture::Local) else photo
+        if (stored == null && text.isBlank()) return@withContext null
         val s = Scribble(newId(), text.trim(), color, clock(), stored)
         write {
             dao.upsertScribbles(listOf(s.toEntity()))
@@ -67,6 +70,9 @@ class RoomLeafRepository(
         }
         s
     }
+
+    override suspend fun canRead(picture: Picture): Boolean =
+        picture !is Picture.Local || withContext(Dispatchers.IO) { runCatching { canReadPhoto(picture.uri) }.getOrDefault(false) }
 
     override suspend fun recolor(ids: Set<String>, color: NotionColor) = write {
         val changed = dao.scribbles(ids).filter { it.color != color.apiName }.map { it.copy(color = color.apiName) }

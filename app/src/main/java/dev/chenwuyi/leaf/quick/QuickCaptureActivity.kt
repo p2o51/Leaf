@@ -2,6 +2,7 @@ package dev.chenwuyi.leaf.quick
 
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -23,6 +24,7 @@ import dev.chenwuyi.leaf.ui.capture.CaptureHold
 import dev.chenwuyi.leaf.ui.capture.CaptureSheet
 import dev.chenwuyi.leaf.ui.capture.VoiceSession
 import dev.chenwuyi.leaf.ui.capture.captureFrom
+import dev.chenwuyi.leaf.ui.capture.photoLostMessage
 import dev.chenwuyi.leaf.ui.capture.saved
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
 import dev.chenwuyi.leaf.AppTheme
@@ -44,7 +46,14 @@ class QuickCaptureActivity : ComponentActivity() {
     private val saves = mutableListOf<Job>()
 
     private fun save(text: String, color: NotionColor, photo: Picture?) {
-        saves += container.scope.launch { container.repository.addScribble(text, color, photo) }
+        saves += container.scope.launch {
+            val saved = container.repository.addScribble(text, color, photo)
+            if (photo != null && saved?.photo == null) {
+                hold.photoLost()
+                // Too late for the sheet to say it: it is closing, or already holds something else.
+                Toast.makeText(applicationContext, photoLostMessage(saved), Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,6 +93,8 @@ class QuickCaptureActivity : ComponentActivity() {
                     },
                     hint = if (hold.keptPhoto) KeptPhotoHint else null,
                     onDraft = hold::drafted,
+                    canRead = container.repository::canRead,
+                    onUnreadable = hold::cannotRead,
                 )
             }
         }

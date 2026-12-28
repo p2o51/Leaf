@@ -318,7 +318,7 @@ class KeepUnsyncedTest {
         photos = { byteArrayOf(1) }
         val leaf = Leaf(MemoryConnectionStore())
         leaf.repo.seedSamplesIfEmpty()
-        val mine = leaf.repo.addScribble("连接之前写的", NotionColor.Green)
+        val mine = leaf.repo.addScribble("连接之前写的", NotionColor.Green)!!
         val essay = leaf.repo.newEssay()
         leaf.repo.updateEssay(essay.copy(title = "之前的随笔", pinned = true, blocks = essay.blocks + listOf(EssayBlock.Paragraph("k1", "第一段"), EssayBlock.Photo("k2", Picture.Local("file:///a.jpg"), "图"))))
         leaf.repo.setCover(essay.id, Picture.Local("file:///cover.jpg"))
@@ -590,7 +590,7 @@ class KeepUnsyncedTest {
     @Test
     fun should_send_an_edit_made_just_as_its_op_is_being_finished() = runBlocking {
         val leaf = connected()
-        val s = leaf.repo.addScribble("一", NotionColor.Default)
+        val s = leaf.repo.addScribble("一", NotionColor.Default)!!
         syncWithAnEditBefore("done", { leaf.repo.recolor(setOf(s.id), NotionColor.Red) }, this)
         assertEquals("red", db.dao().scribble(s.id)?.color)
         assertEquals("red_background", old.children.getValue("wall").single().json.getJSONObject("paragraph").getString("color"))

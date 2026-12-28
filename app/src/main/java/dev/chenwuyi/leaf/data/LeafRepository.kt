@@ -20,7 +20,14 @@ interface LeafRepository {
     /** Whether the essay has changes Notion does not have yet. */
     fun unsent(essayId: String): Flow<Boolean> = flowOf(false)
 
-    suspend fun addScribble(text: String, color: NotionColor, photo: Picture? = null): Scribble
+    /**
+     * Keeps a scribble and returns it as stored: without [photo] when that cannot be read. Null, with nothing
+     * kept, when there are no words either.
+     */
+    suspend fun addScribble(text: String, color: NotionColor, photo: Picture? = null): Scribble?
+
+    /** Whether a picture can still be opened; one shared or picked can be gone, or not be an image at all. */
+    suspend fun canRead(picture: Picture): Boolean = true
     suspend fun recolor(ids: Set<String>, color: NotionColor)
     suspend fun deleteScribbles(ids: Set<String>): List<Scribble>
     suspend fun restoreScribbles(scribbles: List<Scribble>)

@@ -22,8 +22,13 @@ class PhotoStore(context: Context, private val http: OkHttpClient = OkHttpClient
     private val dir = File(app.filesDir, "photos")
 
     /** Returns a file:// URI for the stored copy, or null when the image cannot be read. */
-    fun import(source: String): String? = try {
-        copyIn(source)
+    fun import(source: String): String? = readable { copyIn(source) }
+
+    /** Whether [import] could read the image. A small decode, as a header can be fine when the rest is not. */
+    fun canRead(source: String): Boolean = readable { decode(source, maxEdge = 256) } != null
+
+    private fun <T> readable(read: () -> T?): T? = try {
+        read()
     } catch (_: IOException) {
         // The picker's file can be gone, or its provider unable to serve it; the photo is then not added,
         // and Leaf stays open.
@@ -32,7 +37,7 @@ class PhotoStore(context: Context, private val http: OkHttpClient = OkHttpClient
         null
     }
 
-    private fun copyIn(source: String): String? {
+    private fun decode(source: String, maxEdge: Int): Bitmap? {
         val uri = Uri.parse(source)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         // A bounds-only decode always returns null, so the stream itself says whether the image is readable.
@@ -40,10 +45,14 @@ class PhotoStore(context: Context, private val http: OkHttpClient = OkHttpClient
         stream.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MaxEdge) sample *= 2
-        val decoded = app.contentResolver.openInputStream(uri)?.use {
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxEdge) sample *= 2
+        return app.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-        } ?: return null
+        }
+    }
+
+    private fun copyIn(source: String): String? {
+        val decoded = decode(source, MaxEdge) ?: return null
         val scale = MaxEdge.toFloat() / maxOf(decoded.width, decoded.height)
         val bitmap = if (scale < 1f) Bitmap.createScaledBitmap(decoded, (decoded.width * scale).toInt(), (decoded.height * scale).toInt(), true) else decoded
         dir.mkdirs()

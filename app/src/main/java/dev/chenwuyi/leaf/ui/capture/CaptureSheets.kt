@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import dev.chenwuyi.leaf.R
 import dev.chenwuyi.leaf.data.NotionColor
 import dev.chenwuyi.leaf.data.Picture
+import dev.chenwuyi.leaf.data.Scribble
 import dev.chenwuyi.leaf.data.voice.joinTranscript
 import dev.chenwuyi.leaf.ui.component.ColorDots
 import dev.chenwuyi.leaf.ui.component.PictureView
@@ -88,8 +89,18 @@ sealed interface Capture {
  */
 fun Capture?.with(next: Capture): Capture = if (this is Capture.Photo && next is Capture.Text) copy(initial = next.initial) else next
 
-/** Whether [next] takes the place of the photo this holds: a scribble has room for one, and only words can join it. */
-internal fun Capture?.givesWayTo(next: Capture): Boolean = this is Capture.Photo && next !is Capture.Text && (next as? Capture.Photo)?.picture != picture
+/**
+ * Whether [next] takes the place of the photo this holds: a scribble has room for one, and only words can join
+ * it. An [unreadable] photo holds no place; its words are then like any others, and [next] joins them.
+ */
+internal fun Capture?.givesWayTo(next: Capture, unreadable: Picture? = null): Boolean =
+    this is Capture.Photo && picture != unreadable && next !is Capture.Text && (next as? Capture.Photo)?.picture != picture
+
+/** What the sheet says over a photo that cannot be read. */
+internal const val UnreadableHint = "这张照片读不出来"
+
+/** The same once the sheet is gone: what became of a scribble whose photo could not be read, [saved] without it or not at all. */
+internal fun photoLostMessage(saved: Scribble?): String = if (saved == null) "照片读不出来，没记下来" else "照片读不出来，只记下了文字"
 
 /**
  * What is open in the sheet while more can arrive from outside. A waiting photo that has to give way becomes
@@ -103,6 +114,8 @@ class CaptureHold(private val keep: (text: String, color: NotionColor, photo: Pi
     var keptPhoto by mutableStateOf(false)
         private set
 
+    /** The photo the sheet found it cannot read; it is not saved. */
+    private var unreadable: Picture? = null
     private var text = ""
     private var color = NotionColor.Default
 
@@ -120,9 +133,18 @@ class CaptureHold(private val keep: (text: String, color: NotionColor, photo: Pi
         this.color = color
     }
 
+    fun cannotRead(photo: Picture?) {
+        unreadable = photo
+    }
+
+    /** The photo saved to make room turned out unreadable, so the sheet stops saying it was saved. */
+    fun photoLost() {
+        keptPhoto = false
+    }
+
     fun arrive(next: Capture) {
         val waiting = capture
-        val givesWay = waiting.givesWayTo(next)
+        val givesWay = waiting.givesWayTo(next, unreadable)
         if (givesWay) {
             keep(text, color, (waiting as Capture.Photo).picture)
             drafted("", NotionColor.Default)
@@ -163,7 +185,9 @@ private val SheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 /**
  * One sheet for every way of adding a scribble: a line of text, a colour, and for photos the picture and a
  * caption. [hint] is a quiet line under the sheet's title (VoiceHint, a photo saved to make room), null
- * almost always. [onDraft] hears what the form holds as it changes.
+ * almost always. [onDraft] hears what the form holds as it changes. A photo [canRead] turns down is left out,
+ * and the sheet says so and goes on as a text one; [onUnreadable] hears which, null for one that
+ * can be read.
  */
 @Composable
 fun CaptureSheet(
@@ -173,7 +197,17 @@ fun CaptureSheet(
     onSave: (text: String, color: NotionColor, photo: Picture?) -> Unit,
     hint: String? = null,
     onDraft: (text: String, color: NotionColor) -> Unit = { _, _ -> },
+    canRead: suspend (Picture) -> Boolean = { true },
+    onUnreadable: (Picture?) -> Unit = {},
 ) {
+    val picture = (capture as? Capture.Photo)?.picture
+    var unreadable by remember { mutableStateOf<Picture?>(null) }
+    LaunchedEffect(picture) {
+        if (picture != null) {
+            unreadable = picture.takeIf { !canRead(it) }
+            onUnreadable(unreadable)
+        }
+    }
     // After 完成 the sheet stays a moment with a tick and 记下了, then slides away (Paw's SheetFinisher),
     // instead of vanishing the instant the scribble is saved. The scribble itself is saved at once.
     // [finishing] holds the sheet up for the pause; [done] keeps the tick shown through the slide away
@@ -192,7 +226,7 @@ fun CaptureSheet(
     var draft by rememberSaveable { mutableIntStateOf(0) }
     var last by remember { mutableStateOf<Capture?>(null) }
     if (capture != last) {
-        if (last == null || done || (capture != null && last.givesWayTo(capture))) draft++
+        if (last == null || done || (capture != null && last.givesWayTo(capture, unreadable))) draft++
         last = capture
     }
     // A new capture opens on the form, also when it comes during the pause.
@@ -224,7 +258,7 @@ fun CaptureSheet(
                 if (finished) {
                     SheetDone()
                 } else {
-                    SheetBody(shown, draft, voice, hint, onDraft) { text, color, photo ->
+                    SheetBody(shown, draft, voice, hint, unreadable, onDraft) { text, color, photo ->
                         finishing = true
                         done = true
                         onSave(text, color, photo)
@@ -264,7 +298,7 @@ private fun SheetDone() {
 }
 
 @Composable
-private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: String?, onDraft: (String, NotionColor) -> Unit, onSave: (String, NotionColor, Picture?) -> Unit) {
+private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: String?, unreadable: Picture?, onDraft: (String, NotionColor) -> Unit, onSave: (String, NotionColor, Picture?) -> Unit) {
     // Words that were put in (shared, spoken) leave the cursor after them, where writing goes on.
     fun ending(words: String) = TextFieldValue(words, TextRange(words.length))
     var field by rememberSaveable(draft, stateSaver = TextFieldValue.Saver) { mutableStateOf(ending(capture.initial)) }
@@ -278,12 +312,13 @@ private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: S
     }
     SideEffect { onDraft(field.text, color) }
     val focus = remember { FocusRequester() }
-    val photo = (capture as? Capture.Photo)?.picture
+    val photo = (capture as? Capture.Photo)?.picture?.takeIf { it != unreadable }
+    val photoLost = capture is Capture.Photo && photo == null
     val canSave = text.isNotBlank() || photo != null
     val save = { if (canSave) onSave(text, color, photo) }
     val isVoice = capture == Capture.Voice
     // Voice keeps the keyboard down: the hands are on the mic, and the field is only for fixing words.
-    LaunchedEffect(capture) { if (photo == null && !isVoice) focus.requestFocus() }
+    LaunchedEffect(capture, photoLost) { if (photo == null && !isVoice) focus.requestFocus() }
     val heard = voice.state as? VoiceState.Heard
     LaunchedEffect(heard?.take) {
         if (heard != null) {
@@ -305,15 +340,16 @@ private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: S
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
-            when (capture) {
-                is Capture.Text -> "写一句"
-                Capture.Voice -> "说一句"
-                is Capture.Photo -> "这张照片记成涂鸦"
+            when {
+                isVoice -> "说一句"
+                photo != null -> "这张照片记成涂鸦"
+                else -> "写一句"
             },
             style = MaterialTheme.typography.titleMedium,
         )
-        if (hint != null) {
-            Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val said = listOfNotNull(hint, UnreadableHint.takeIf { photoLost })
+        if (said.isNotEmpty()) {
+            Text(said.joinToString("，"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (photo != null) {
             PictureView(photo, Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(24.dp)))

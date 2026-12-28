@@ -53,6 +53,7 @@ class AppContainer(context: Context) {
         isConnected = { connection.connection.value != null },
         requestSync = { scheduler.request() },
         importPhoto = photos::import,
+        canReadPhoto = photos::canRead,
         loadBody = sync::loadBody,
         refreshBody = sync::refreshBody,
         freshFileUrl = sync::fileUrl,

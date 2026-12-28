@@ -126,11 +126,19 @@ class LeafViewModel(private val repository: LeafRepository, seed: suspend () -> 
     // Only what the wall shows: a filtered wall never selects scribbles that are out of sight.
     fun selectAll() = wallState.update { it?.copy(selected = visibleScribbles.value.map(Scribble::id).toSet()) }
 
-    /** Saves a scribble unless it is empty; [onAdded] gets it for the undo snackbar. */
-    fun addScribble(text: String, color: NotionColor, photo: Picture? = null, onAdded: (Scribble) -> Unit = {}) {
+    /**
+     * Saves a scribble unless it is empty; [onAdded] gets it for the undo snackbar. When its photo could not be
+     * read, [onPhotoLost] gets what was saved without it instead, null when there was nothing else.
+     */
+    fun addScribble(text: String, color: NotionColor, photo: Picture? = null, onPhotoLost: (Scribble?) -> Unit = {}, onAdded: (Scribble) -> Unit = {}) {
         if (text.isBlank() && photo == null) return
-        viewModelScope.launch { onAdded(repository.addScribble(text, color, photo)) }
+        viewModelScope.launch {
+            val saved = repository.addScribble(text, color, photo)
+            if (saved == null || (photo != null && saved.photo == null)) onPhotoLost(saved) else onAdded(saved)
+        }
     }
+
+    suspend fun canRead(picture: Picture): Boolean = repository.canRead(picture)
 
     fun recolor(ids: Set<String>, color: NotionColor) {
         viewModelScope.launch { repository.recolor(ids, color) }

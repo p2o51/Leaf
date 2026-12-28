@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chenwuyi.leaf.data.HomeFilter
 import dev.chenwuyi.leaf.data.PaneLayout
 import dev.chenwuyi.leaf.data.Picture
+import dev.chenwuyi.leaf.data.Scribble
 import dev.chenwuyi.leaf.data.local.GallerySaver
 import dev.chenwuyi.leaf.data.paneLayout
 import dev.chenwuyi.leaf.data.settings.VoiceHint
@@ -67,6 +68,7 @@ import dev.chenwuyi.leaf.ui.capture.CaptureSaver
 import dev.chenwuyi.leaf.ui.capture.CaptureSheet
 import dev.chenwuyi.leaf.ui.capture.VoiceSession
 import dev.chenwuyi.leaf.ui.capture.canRecord
+import dev.chenwuyi.leaf.ui.capture.photoLostMessage
 import dev.chenwuyi.leaf.ui.component.BackPreview
 import dev.chenwuyi.leaf.ui.component.DesktopCommand
 import dev.chenwuyi.leaf.ui.component.DesktopCommands
@@ -370,14 +372,16 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopComm
             onDismiss = { capture = null },
             onSave = { text, color, photo ->
                 capture = null
-                vm.addScribble(text, color, photo) { s ->
-                    // The sheet says 记下了 itself; the undo waits until it has slid away.
+                // The sheet says 记下了 itself; the undo waits until it has slid away.
+                fun say(message: String, saved: Scribble?) {
                     scope.launch {
                         delay(LeafMotion.SheetFinishMillis)
-                        notify("新涂鸦") { vm.delete(setOf(s.id)) }
+                        notify(message, saved?.let { { vm.delete(setOf(it.id)) } })
                     }
                 }
+                vm.addScribble(text, color, photo, onPhotoLost = { say(photoLostMessage(it), it) }) { say("新涂鸦", it) }
             },
+            canRead = vm::canRead,
         )
         AnimatedVisibility(settingsOpen, enter = slideInHorizontally(LeafMotion.expressive()) { it }, exit = slideOutHorizontally(LeafMotion.tool()) { it }) {
             LaunchedEffect(Unit) { settingsBack.reset() }
