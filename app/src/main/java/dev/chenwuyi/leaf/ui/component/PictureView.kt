@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -26,7 +27,8 @@ fun PictureView(picture: Picture, modifier: Modifier = Modifier, contentScale: C
 @Composable
 private fun SampleArtView(art: SampleArt, modifier: Modifier) {
     when (art) {
-        SampleArt.Marble -> Canvas(modifier.background(Brush.linearGradient(listOf(Color(0xFF2B59C3), Color(0xFFF4B860), Color(0xFFE2552E))))) {
+        // The circles reach past the edge, and a Canvas does not cut its own drawing.
+        SampleArt.Marble -> Canvas(modifier.clipToBounds().background(Brush.linearGradient(listOf(Color(0xFF2B59C3), Color(0xFFF4B860), Color(0xFFE2552E))))) {
             drawCircle(Color(0xFFF4B860), size.minDimension * 0.22f, Offset(size.width * 0.25f, size.height * 0.3f))
             drawCircle(Color(0xFFE2552E), size.minDimension * 0.24f, Offset(size.width * 0.68f, size.height * 0.58f))
             drawCircle(Color(0xFF2B59C3), size.minDimension * 0.22f, Offset(size.width * 0.38f, size.height * 0.82f))
