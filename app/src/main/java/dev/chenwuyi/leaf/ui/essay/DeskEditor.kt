@@ -1,24 +1,37 @@
 package dev.chenwuyi.leaf.ui.essay
 
 import android.content.Context
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -63,6 +76,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -76,7 +90,9 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.chenwuyi.leaf.LeafApplication
@@ -84,7 +100,9 @@ import dev.chenwuyi.leaf.R
 import dev.chenwuyi.leaf.data.Essay
 import dev.chenwuyi.leaf.data.EssayBlock
 import dev.chenwuyi.leaf.data.Scribble
+import dev.chenwuyi.leaf.ui.component.BarShade
 import dev.chenwuyi.leaf.ui.component.PictureView
+import dev.chenwuyi.leaf.ui.component.StatusBarScrim
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
 import java.io.File
 import java.util.UUID
@@ -340,7 +358,7 @@ internal fun DeskEditor(
     val layouts = remember(essay.id) { mutableStateMapOf<String, TextLayoutResult>() }
     var viewport by remember { mutableStateOf(0) }
     var windowTop by remember { mutableStateOf(0f) }
-    val barAlpha by animateFloatAsState(if (barShown) 1f else 0f, tween(if (barShown) 160 else 420), label = "desk bar")
+    val barAlpha by animateFloatAsState(if (barShown) 1f else 0f, LeafMotion.effects(), label = "desk bar")
 
     // 打字机: the line being written rests a little above the middle of the window.
     val caretKey = active?.let { k -> runs[k]?.let { Triple(k, it.value.selection.start, it.value.text.length) } }
@@ -353,10 +371,10 @@ internal fun DeskEditor(
         val rect = runCatching { layout.getCursorRect(caret.coerceIn(0, layout.layoutInput.text.length)) }.getOrNull() ?: return@LaunchedEffect
         // Field and window tops are both in root coordinates, so the caret's place in the window is their difference.
         val target = (scroll.value + top - windowTop + rect.center.y - viewport * 0.45f).roundToInt().coerceIn(0, scroll.maxValue)
-        if (kotlin.math.abs(target - scroll.value) > 2) scroll.animateScrollTo(target, tween(140))
+        if (kotlin.math.abs(target - scroll.value) > 2) scroll.animateScrollTo(target, LeafMotion.stillFast())
     }
 
-    Box(
+    BoxWithConstraints(
         modifier
             .fillMaxSize()
             .onGloballyPositioned { viewport = it.size.height; windowTop = it.positionInRoot().y }
@@ -389,13 +407,17 @@ internal fun DeskEditor(
                 }
             },
     ) {
+        // The bar's tools take a row of their own where one row cannot hold them: a phone, or a tablet's pane.
+        val narrow = maxWidth < BarOneRowFrom * density.fontScale
+        val barHeight = if (narrow) BarRow + ToolRow else BarRow
         Column(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(scroll)
                 .safeDrawingPadding(),
         ) {
-            Spacer(Modifier.height(72.dp))
+            // The page starts clear of the bar lying over it, however many rows the bar has.
+            Spacer(Modifier.height(barHeight + 16.dp))
             Column(
                 Modifier.fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 700.dp).fillMaxWidth().padding(horizontal = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -489,7 +511,10 @@ internal fun DeskEditor(
             Spacer(Modifier.height(if (typewriter) with(density) { (viewport * 0.55f).toDp() } else 160.dp))
         }
 
+        // With the bar faded away the words run on to the top; they still stay off the clock.
+        StatusBarScrim(scroll.canScrollBackward, Modifier.align(Alignment.TopCenter), MaterialTheme.colorScheme.surfaceContainerLowest)
         DeskBar(
+            narrow = narrow,
             focus = focusMode,
             typewriter = typewriter,
             font = font,
@@ -603,7 +628,7 @@ private fun ShownBlock(
 ) {
     when (block) {
         is EssayBlock.Photo -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            PictureView(block.picture, Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(20.dp)).clickable(onClickLabel = "看大图") { onView(block.id) })
+            PictureView(block.picture, Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(24.dp)).clickable(onClickLabel = "看大图") { onView(block.id) })
             if (block.caption.isNotBlank()) Text(block.caption, style = MaterialTheme.typography.bodyMedium, color = quiet)
         }
         is EssayBlock.Attachment -> AttachmentBlock(block) { onOpenFile(block) }
@@ -623,6 +648,7 @@ private fun ShownBlock(
 /** The quiet bar over the page: back, then 专注 · 打字机 · 字体 · 文风 · 来源, and the sync word. Fades while typing. */
 @Composable
 private fun DeskBar(
+    narrow: Boolean,
     focus: DeskFocusMode,
     typewriter: Boolean,
     font: DeskFont,
@@ -640,78 +666,134 @@ private fun DeskBar(
     onTabletMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.94f)).safeDrawingPadding().padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        IconButton(onClick = onBack) { Icon(painterResource(R.drawable.ic_sym_back), "返回") }
+    val tools: @Composable RowScope.() -> Unit = {
         Segments(DeskFocusMode.entries, focus, { it.label }, onFocus)
         Toggle("打字机", typewriter, onTypewriter)
         Segments(DeskFont.entries, font, { it.label }, onFont)
         Toggle("文风", styleOn, onStyle)
         Toggle("来源", originsOn, onOrigins)
-        Spacer(Modifier.weight(1f))
-        if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Box {
-            var menu by remember { mutableStateOf(false) }
-            IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_sym_more_vertical), "更多") }
-            DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                StyleRule.entries.forEach { r ->
-                    DropdownMenuItem(
-                        text = { Text(r.label) },
-                        leadingIcon = { Box(Modifier.size(24.dp)) { if (r in rules) Icon(painterResource(R.drawable.ic_sym_check), null) } },
-                        onClick = { onRule(r) },
-                    )
+    }
+    Column(modifier) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                // Solid: the lines going under it showed through as ghosts.
+                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                // A tap between the keys is the bar's, not the line's behind it.
+                .pointerInput(Unit) { detectTapGestures { } }
+                // Not the keyboard's inset, which would stretch the bar over the whole page.
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().height(BarRow).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                IconButton(onClick = onBack) { Icon(painterResource(R.drawable.ic_sym_back), "返回") }
+                if (!narrow) tools()
+                Text(
+                    status,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Box {
+                    var menu by remember { mutableStateOf(false) }
+                    IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_sym_more_vertical), "更多") }
+                    DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                        StyleRule.entries.forEach { r ->
+                            DropdownMenuItem(
+                                text = { Text(r.label) },
+                                leadingIcon = { Box(Modifier.size(24.dp)) { if (r in rules) Icon(painterResource(R.drawable.ic_sym_check), null) } },
+                                onClick = { onRule(r) },
+                            )
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(text = { Text("用平板模式编辑这一篇") }, onClick = { menu = false; onTabletMode() })
+                    }
                 }
-                HorizontalDivider()
-                DropdownMenuItem(text = { Text("用平板模式编辑这一篇") }, onClick = { menu = false; onTabletMode() })
+            }
+            if (narrow) {
+                Row(
+                    Modifier.fillMaxWidth().height(ToolRow).horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    content = tools,
+                )
             }
         }
+        BarShade(MaterialTheme.colorScheme.surfaceContainerLowest)
     }
 }
 
+/** The bar's main row, and the row its tools get to themselves below [BarOneRowFrom] (at normal text size). */
+private val BarRow = 64.dp
+private val ToolRow = 52.dp
+private val BarOneRowFrom = 780.dp
+
+/** One height for every key in the bar, so the groups and the single toggles line up. */
+private val KeyHeight = 36.dp
+
 @Composable
 private fun <T> Segments(items: List<T>, selected: T, label: (T) -> String, onPick: (T) -> Unit) {
-    Row(Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    Row(
+        Modifier.height(KeyHeight).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer).padding(3.dp).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         items.forEach { item ->
             val on = item == selected
-            Text(
-                label(item),
+            val fill by animateColorAsState(if (on) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent, LeafMotion.effects(), label = "segment fill")
+            val ink by animateColorAsState(if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, LeafMotion.effects(), label = "segment ink")
+            Box(
                 Modifier
+                    .fillMaxHeight()
                     .clip(CircleShape)
-                    .background(if (on) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent)
-                    .clickable { onPick(item) }
-                    .padding(horizontal = 11.dp, vertical = 5.dp),
-                style = MaterialTheme.typography.labelLarge,
-                color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+                    .background(fill)
+                    .selectable(on, role = Role.RadioButton) { onPick(item) }
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(label(item), style = MaterialTheme.typography.labelLarge, color = ink, maxLines = 1) }
         }
     }
 }
 
 @Composable
 private fun Toggle(label: String, on: Boolean, onClick: () -> Unit) {
-    val bg by animateFloatAsState(if (on) 1f else 0f, LeafMotion.tool(), label = "toggle")
-    Text(
-        label,
+    val fill by animateColorAsState(if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, LeafMotion.effects(), label = "toggle fill")
+    val ink by animateColorAsState(if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant, LeafMotion.effects(), label = "toggle ink")
+    Box(
         Modifier
+            .height(KeyHeight)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = bg))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        style = MaterialTheme.typography.labelLarge,
-        color = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+            .background(fill)
+            .toggleable(on, role = Role.Switch) { onClick() }
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(label, style = MaterialTheme.typography.labelLarge, color = ink, maxLines = 1) }
 }
 
 @Composable
 private fun Legend(origins: Boolean, style: Boolean, pasted: Color, quiet: Color, modifier: Modifier) {
-    Row(modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    Row(
+        modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
         if (origins) {
-            Text("● 手打", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
-            Text("● 粘贴", style = MaterialTheme.typography.labelMedium, color = pasted)
+            LegendKey("手打", MaterialTheme.colorScheme.onSurface)
+            LegendKey("粘贴", pasted)
         }
-        if (style) Text("划掉的词：再看一眼，不会替你改", style = MaterialTheme.typography.labelMedium, color = quiet)
+        if (style) Text("划掉的词：再看一眼，不会替你改", style = MaterialTheme.typography.labelMedium, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun LegendKey(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1)
     }
 }
