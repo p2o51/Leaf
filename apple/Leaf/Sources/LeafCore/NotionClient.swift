@@ -57,14 +57,16 @@ public actor NotionClient {
     let transport: NotionTransport
     let base: URL
     let interval: UInt64
+    let backoffMillis: UInt64
     private var lastStart: UInt64 = 0
 
-    public init(transport: NotionTransport = URLSessionTransport(), base: URL = URL(string: "https://api.notion.com/v1/")!, intervalMillis: UInt64 = 350) {
+    public init(transport: NotionTransport = URLSessionTransport(), base: URL = URL(string: "https://api.notion.com/v1/")!, intervalMillis: UInt64 = 350, backoffMillis: UInt64 = 1000) {
         // The token only ever goes to api.notion.com, or to a loopback server in tests.
         precondition((base.scheme == "https" && base.host == "api.notion.com") || ["localhost", "127.0.0.1", "::1"].contains(base.host ?? ""))
         self.transport = transport
         self.base = base
         self.interval = intervalMillis
+        self.backoffMillis = backoffMillis
     }
 
     public func get(_ token: String, _ path: String, query: [String: String?] = [:]) async throws -> JSON {
@@ -137,7 +139,7 @@ public actor NotionClient {
     }
 
     private func backoff(_ attempt: Int) -> UInt64 {
-        min(1000 << UInt64(attempt), 30_000) + UInt64.random(in: 0...250)
+        min(backoffMillis << UInt64(attempt), 30_000) + UInt64.random(in: 0...(backoffMillis / 4))
     }
 
     /// Accepts a Notion URL or a bare ID; returns the dashed form.
