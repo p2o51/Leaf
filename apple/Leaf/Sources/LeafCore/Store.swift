@@ -37,6 +37,8 @@ public actor Store {
         let data = try? Data(contentsOf: url)
         if let data, let loaded = try? JSONDecoder().decode(Index.self, from: data) {
             index = loaded
+            // New essays left empty when Leaf was quit with one open.
+            index.essays.removeAll { Self.untouched($0) }
             // The last index known to read back, for the day this one doesn't.
             try? data.write(to: last, options: .atomic)
         } else if fm.fileExists(atPath: url.path) || fm.fileExists(atPath: last.path) {
@@ -195,73 +197,119 @@ public actor Store {
         let meta = EssayMeta(id: newId(), editedAt: now, createdAt: now, bodyLoaded: true)
         index.essays.insert(meta, at: 0)
         setBlocks(meta.id, [])
-        queue(.saveEssay, meta.id)
+        // Nothing for Notion yet: its page is made with the first thing written or chosen.
         changed()
         return meta
     }
 
-    /// Writes the essay's card fields and body. Removed blocks are not read off a missing id here (an editor
-    /// holding an older list must never delete what it hasn't seen); they go through [removeBlocks].
-    public func updateEssay(_ essayId: String, title: String, color: NotionColor? = nil, pinned: Bool? = nil, blocks: [Block]? = nil) {
-        guard var meta = essay(essayId) else { return }
-        let now = clock()
-        var touched = false
-        var fields = Set<EssayField>()
-        if meta.title != title { meta.title = title; fields.insert(.title) }
-        if let color, meta.color != color { meta.color = color; fields.insert(.color) }
-        if let pinned, meta.pinned != pinned { meta.pinned = pinned; fields.insert(.pinned) }
-        if !fields.isEmpty {
-            meta.editedAt = now
-            touched = true
-            queue(.saveEssay, essayId, fields)
-        }
-        if let blocks {
-            let old = Dictionary(self.blocks(essayId).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            let rows = blocks.map { b -> Block in
-                var row = b
-                // The stored block is the authority on where it lives in Notion, even when that is nowhere
-                // yet: a restyle cleared its id, and the editor's older copy must not bring it back.
-                if let before = old[b.id] { row.notionId = before.notionId }
-                // Notion can't change a block's type in place: a restyled block goes out as a new block in
-                // the same spot, and the old one is deleted.
-                if let before = old[b.id], before.notionId != nil, before.type != row.type { row.notionId = nil }
-                return row
-            }
-            let changedRows = rows.filter { row in old[row.id].map { !$0.sameContent(row) } ?? true }
-            if !changedRows.isEmpty {
-                setBlocks(essayId, mergeRemoved(essayId, rows))
-                meta.editedAt = now
-                meta.preview = Self.preview(rows)
-                touched = true
-                for row in changedRows {
-                    if let before = old[row.id], before.type != row.type, let gone = before.notionId { queue(.deleteBlock, gone) }
-                    queue(.saveBlock, row.id)
-                }
-            }
-        }
-        if touched {
-            replaceMeta(meta)
-            changed()
-        }
+    /// As ⌘N left it: nothing written or chosen, ever (each change moves editedAt).
+    private static func untouched(_ meta: EssayMeta) -> Bool {
+        meta.pageId == nil && meta.sent == nil && meta.createdAt == meta.editedAt && meta.title.isEmpty && meta.preview.isEmpty
+            && meta.color == .default && !meta.pinned
     }
 
-    /// Blocks the editor did not send (it never saw them, e.g. fetched meanwhile) stay where they were.
-    private func mergeRemoved(_ essayId: String, _ rows: [Block]) -> [Block] {
-        let sent = Set(rows.map(\.id))
-        let current = blocks(essayId)
-        let missing = current.enumerated().filter { !sent.contains($0.element.id) }
-        if missing.isEmpty { return rows }
-        var out = rows
-        for (i, block) in missing {
-            // Put it back after the block that preceded it before, or at its old index.
-            if i > 0, let at = out.firstIndex(where: { $0.id == current[i - 1].id }) {
-                out.insert(block, at: at + 1)
+    /// Drops a new essay nobody wrote in, when its desk is left.
+    public func discardIfUntouched(_ essayId: String) {
+        guard let meta = essay(essayId), Self.untouched(meta), blocks(essayId).isEmpty else { return }
+        index.essays.removeAll { $0.id == essayId }
+        dropBody(essayId)
+        changed()
+    }
+
+    /// Writes the essay's card fields and body; nil leaves a field alone. [base] is what the editor had been
+    /// showing: only blocks that differ from it are the writer's changes, so an editor holding an older copy
+    /// (Notion's news not taken in yet, a second window) never puts its old words back over newer ones.
+    /// Blocks it doesn't mention stay; only the ones in [gone] are removed.
+    public func updateEssay(_ essayId: String, title: String? = nil, color: NotionColor? = nil, pinned: Bool? = nil, blocks: [Block]? = nil, base: [Block]? = nil, gone: Set<String> = []) {
+        let body = blocks.map { merge(essayId, $0, base: base, gone: gone) }
+        if essay(essayId) == nil, let kept = letGo[essayId], title != nil || body.map({ !$0.sends.isEmpty }) == true {
+            // Deleted in Notion while it was being written in: the words win, so it stays, page and all, and
+            // sending it brings the page back.
+            letGo[essayId] = nil
+            replaceMeta(kept.meta)
+            setBlocks(essayId, kept.blocks)
+            return updateEssay(essayId, title: title, color: color, pinned: pinned, blocks: blocks, base: base, gone: gone)
+        }
+        guard var meta = essay(essayId) else { return }
+        var fields = Set<EssayField>()
+        if let title, meta.title != title { meta.title = title; fields.insert(.title) }
+        if let color, meta.color != color { meta.color = color; fields.insert(.color) }
+        if let pinned, meta.pinned != pinned { meta.pinned = pinned; fields.insert(.pinned) }
+        if !fields.isEmpty { queue(.saveEssay, essayId, fields) }
+        let wrote = body.map { !$0.sends.isEmpty || !$0.removed.isEmpty } == true
+        if let body, wrote {
+            setBlocks(essayId, body.blocks)
+            meta.preview = Self.preview(body.blocks)
+            // New blocks before the deletions, so a restyled paragraph is never missing from Notion.
+            body.sends.forEach { queue(.saveBlock, $0) }
+            body.deletes.forEach { queue(.deleteBlock, $0) }
+        }
+        if fields.isEmpty && !wrote { return }
+        meta.editedAt = clock()
+        replaceMeta(meta)
+        changed()
+    }
+
+    private struct Merged {
+        var blocks: [Block] = []
+        /// Local ids to send, local ids removed, Notion ids to delete.
+        var sends: [String] = []
+        var removed: Set<String> = []
+        var deletes: [String] = []
+    }
+
+    private func merge(_ essayId: String, _ rows: [Block], base: [Block]?, gone: Set<String>) -> Merged {
+        let stored = blocks(essayId)
+        let old = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let seen = Dictionary((base ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var out = Merged()
+        for block in rows {
+            let touched = seen[block.id].map { !$0.sameContent(block) } ?? true
+            var row = block
+            // The stored block is the authority on where it lives in Notion, even when that is nowhere yet:
+            // a restyle cleared its id, and the editor's older copy must not bring it back.
+            row.notionId = nil
+            row.sent = nil
+            if let before = old[block.id] {
+                if !touched || before.sameContent(block) { out.blocks.append(before); continue }
+                row.url = before.url
+                row.sent = before.sent
+                row.notionId = before.notionId
+                if before.type != row.type, let notionId = before.notionId {
+                    // Notion can't change a block's type in place: it goes out as a new block in the same
+                    // spot, and the old one is deleted.
+                    row.notionId = nil
+                    out.deletes.append(notionId)
+                }
+            } else if !touched {
+                // Deleted elsewhere, and not written in here.
+                continue
+            }
+            out.blocks.append(row)
+            out.sends.append(row.id)
+        }
+        for id in gone {
+            guard let block = old[id] else { continue }
+            // Deleted here as it used to be, but newer words arrived in it: those stay.
+            if let was = seen[id], !was.sameContent(block) { continue }
+            out.removed.insert(id)
+            if let notionId = block.notionId { out.deletes.append(notionId) }
+        }
+        // Blocks the editor never saw (fetched meanwhile, say) stay after the one that preceded them, or at
+        // their old index.
+        let placed = Set(rows.map(\.id)).union(out.removed)
+        for (i, block) in stored.enumerated() where !placed.contains(block.id) {
+            if i > 0, let at = out.blocks.firstIndex(where: { $0.id == stored[i - 1].id }) {
+                out.blocks.insert(block, at: at + 1)
             } else {
-                out.insert(block, at: min(i, out.count))
+                out.blocks.insert(block, at: min(i, out.blocks.count))
             }
         }
         return out
     }
+
+    /// Essays that went because Notion deleted them, for a desk that still has one open and is written in.
+    private var letGo: [String: (meta: EssayMeta, blocks: [Block])] = [:]
 
     public func removeBlocks(_ essayId: String, _ ids: Set<String>) {
         let current = blocks(essayId)
@@ -484,6 +532,7 @@ public actor Store {
     /// Lets go of an essay deleted in Notion, unless something was written in it since.
     func removeEssay(_ id: String) {
         if waits(id) { return }
+        if let meta = essay(id) { letGo[id] = (meta, blocks(id)) }
         index.essays.removeAll { $0.id == id }
         dropBody(id)
         changed()
