@@ -939,7 +939,7 @@ private fun OutlinePanel(open: Boolean, headings: List<EssayBlock.Paragraph>, on
 @Composable
 private fun SidePanel(tab: SideTab, onTab: (SideTab) -> Unit, modifier: Modifier, content: @Composable (SideTab) -> Unit) {
     Column(
-        modifier.background(MaterialTheme.colorScheme.surfaceContainer).statusBarsPadding().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier.background(MaterialTheme.colorScheme.surfaceContainer).statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(
@@ -963,7 +963,9 @@ private fun SidePanel(tab: SideTab, onTab: (SideTab) -> Unit, modifier: Modifier
                 )
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+        // The tiles scroll under the gesture bar; their end is padded clear of it.
+        val scroll = rememberScrollState()
+        Box(Modifier.weight(1f).fillMaxWidth().scrollEdgeFade(scroll, bottom = 0.dp).verticalScroll(scroll).navigationBarsPadding().padding(bottom = 12.dp)) {
             AnimatedContent(tab, transitionSpec = { fadeIn(LeafMotion.effects()) togetherWith fadeOut(LeafMotion.effects()) }, label = "side") { content(it) }
         }
     }
