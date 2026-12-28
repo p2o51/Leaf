@@ -128,6 +128,7 @@ import dev.chenwuyi.leaf.data.WallRules
 import dev.chenwuyi.leaf.data.sync.SyncStatus
 import dev.chenwuyi.leaf.ui.component.InputMode
 import dev.chenwuyi.leaf.ui.component.PictureView
+import dev.chenwuyi.leaf.ui.component.TagChip
 import dev.chenwuyi.leaf.ui.component.inputMode
 import dev.chenwuyi.leaf.ui.component.scribbleFill
 import dev.chenwuyi.leaf.ui.component.scribbleShape
@@ -799,16 +800,8 @@ private fun MetaLine(essay: Essay, sync: EditorSync, flash: String?) {
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     FlowRow(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val day = (essay.createdAt ?: essay.editedAt).atZone(ZoneId.systemDefault()).toLocalDate()
-        Text(fullDay(day), Modifier.padding(vertical = 3.dp), style = MaterialTheme.typography.labelMedium, color = quiet)
-        essay.tags.forEach { tag ->
-            Text(
-                tag,
-                // A tag is a chip, full round on paper-high, as on the essay cards.
-                Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 8.dp, vertical = 3.dp),
-                style = MaterialTheme.typography.labelMedium,
-                color = quiet,
-            )
-        }
+        Text(fullDay(day), Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelMedium, color = quiet)
+        essay.tags.forEach { TagChip(it, Modifier.align(Alignment.CenterVertically)) }
         val (icon, label) = when {
             !sync.connected -> R.drawable.ic_sym_cloud_off to "示例数据"
             sync.status is SyncStatus.NeedsAttention -> R.drawable.ic_sym_error to "需要处理"
@@ -816,7 +809,7 @@ private fun MetaLine(essay: Essay, sync: EditorSync, flash: String?) {
             sync.status is SyncStatus.Waiting -> R.drawable.ic_sym_sync to "稍后同步"
             else -> R.drawable.ic_sym_cloud_done to "已同步到 Notion"
         }
-        Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
             // Ink-muted as it is: Paperleaf greys no text with alpha.
             Icon(painterResource(icon), null, Modifier.size(13.dp), tint = quiet)
             Spacer(Modifier.width(4.dp))

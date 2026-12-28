@@ -20,17 +20,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.chenwuyi.leaf.data.Essay
 import dev.chenwuyi.leaf.data.NotionColor
 import dev.chenwuyi.leaf.data.WallRules
+import dev.chenwuyi.leaf.ui.component.TagChip
 import dev.chenwuyi.leaf.ui.component.animatedLeafShape
 import dev.chenwuyi.leaf.ui.component.leafPress
 import dev.chenwuyi.leaf.ui.component.onSecondaryClick
@@ -112,16 +110,10 @@ fun EssayCard(essay: Essay, active: Boolean, tall: Boolean, onClick: () -> Unit,
             // Tags sit at the foot of the card like Keep's labels, quiet enough to read past.
             if (essay.tags.isNotEmpty()) {
                 FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    // One height for every tag: Chinese falls back to a font with a taller line than Latin's.
-                    val height = with(LocalDensity.current) { 16.sp.toDp() } + 8.dp
-                    essay.tags.forEach { tag ->
-                        Box(
-                            // Tags are chips: full round. On plain paper they take paper-high; on a tinted card a faint
-                            // ink wash, so they read on any of the nine tones.
-                            Modifier.height(height).clip(CircleShape).background(if (plain && !active) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)).padding(horizontal = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) { Text(tag, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    }
+                    // On plain paper they take paper-high; on a tinted card a faint ink wash, so they read on any
+                    // of the nine tones.
+                    val container = if (plain && !active) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
+                    essay.tags.forEach { TagChip(it, container = container) }
                 }
             }
         }
