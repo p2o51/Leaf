@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -106,6 +107,12 @@ fun WallScreen(state: WallState, scribbles: List<Scribble>, essays: List<Essay>,
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
             ) {
+                // Reached by deleting the last scribble of a colour: say so, in the words the home page uses.
+                if (groups.isEmpty()) {
+                    item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                        Text("这里现在是空的", Modifier.padding(start = 4.dp, top = 24.dp).animateItem(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
                 items(groups, key = { it.key }) { g ->
                     // Paperleaf grouping: 24 and a title-s label between days, 8 between the scribbles of one.
                     Column(Modifier.padding(top = 24.dp)) {
