@@ -898,8 +898,9 @@ private fun OutlinePanel(open: Boolean, headings: List<EssayBlock.Paragraph>, on
             Column(
                 Modifier
                     .fillMaxHeight()
-                    .fillMaxWidth(0.8f)
+                    // The cap comes first: after fillMaxWidth the width is already fixed and a cap does nothing.
                     .widthIn(max = 340.dp)
+                    .fillMaxWidth(0.8f)
                     .clip(RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainer)
                     .statusBarsPadding()
