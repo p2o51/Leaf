@@ -523,10 +523,14 @@ fun EssayEditor(
                                     if (block is EssayBlock.Paragraph && BlockOrder.movable(block)) {
                                         val handle by animateFloatAsState(if (focused == block.id || dragging) 1f else 0f, LeafMotion.effects(), label = "handle")
                                         if (handle > 0f) {
+                                            // Centred on the first line, whatever the block's size, tint and text scale. A line's own
+                                            // height is about 1.2 of its type size once the leading outside it is trimmed.
+                                            val lineMiddle = with(density) { (styleFor(block.type).fontSize * 0.6f).toDp() } +
+                                                (if (block.type.startsWith("heading")) 8.dp else 0.dp) + (if (block.color != NotionColor.Default) 8.dp else 0.dp)
                                             Box(
                                                 Modifier
                                                     .align(Alignment.TopStart)
-                                                    .offset(x = (-26).dp, y = if (block.type.startsWith("heading")) 10.dp else 4.dp)
+                                                    .offset(x = (-26).dp, y = lineMiddle - 14.dp)
                                                     .size(24.dp, 28.dp)
                                                     .graphicsLayer { alpha = handle }
                                                     .pointerInput(block.id) {
