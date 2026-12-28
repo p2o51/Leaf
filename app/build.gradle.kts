@@ -29,7 +29,11 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8, as in Sheaf: a quarter of the size. The rules the libraries ship cover them, proguard-rules.pro the
+            // little they leave out.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Self-use for now: release builds carry the debug key so CI can hand out an installable APK.
             signingConfig = signingConfigs.getByName("debug")
         }
