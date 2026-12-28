@@ -88,7 +88,10 @@ fun HomeDrawer(
                 Group("颜色")
                 val tones = LocalNotionTones.current
                 colors.forEach { c ->
-                    Item("${c.label}色", filter == HomeFilter.ByColor(c), { Box(Modifier.size(20.dp).clip(CircleShape).background(tones.fill(c))) }) {
+                    Item("${c.label}色", filter == HomeFilter.ByColor(c), {
+                        // The dot stands in an icon's 24dp, so its label lines up with the rows that have icons.
+                        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) { Box(Modifier.size(20.dp).clip(CircleShape).background(tones.fill(c))) }
+                    }) {
                         onPick(HomeFilter.ByColor(c))
                     }
                 }
