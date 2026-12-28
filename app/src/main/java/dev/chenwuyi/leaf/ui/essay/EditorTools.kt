@@ -2,24 +2,24 @@ package dev.chenwuyi.leaf.ui.essay
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -57,6 +58,7 @@ import dev.chenwuyi.leaf.data.NotionColor
 import dev.chenwuyi.leaf.data.Scribble
 import dev.chenwuyi.leaf.ui.component.ColorDots
 import dev.chenwuyi.leaf.ui.component.PictureView
+import dev.chenwuyi.leaf.ui.component.bleed
 import dev.chenwuyi.leaf.ui.component.scribbleShape
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
 import dev.chenwuyi.leaf.ui.theme.LocalLeafAccents
@@ -153,7 +155,7 @@ private fun ToolButton(@DrawableRes icon: Int, label: String, on: Boolean = fals
 
 /**
  * Craft's insert grid: big-letter tiles for text styles, then lists, then photos and the wall's newest
- * scribbles. The phone shows it in place of the keyboard; the tablet keeps it in the side panel.
+ * scribbles. [margin] is the padding around it, which the row of scribbles scrolls through. The phone shows it in place of the keyboard; the tablet keeps it in the side panel.
  */
 @Composable
 fun InsertGrid(
@@ -163,6 +165,7 @@ fun InsertGrid(
     modifier: Modifier = Modifier,
     tile: Dp = 64.dp,
     scribblesStacked: Boolean = false,
+    margin: Dp = 20.dp,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Section("文字") {
@@ -191,7 +194,7 @@ fun InsertGrid(
                         scribbles.take(30).forEach { s -> ScribbleTile(s, Modifier.fillMaxWidth()) { onScribble(s) } }
                     }
                 } else {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyRow(Modifier.bleed(margin), contentPadding = PaddingValues(horizontal = margin), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(scribbles.take(12), key = { it.id }) { s -> ScribbleTile(s, Modifier.widthIn(max = 200.dp)) { onScribble(s) } }
                     }
                 }
@@ -302,8 +305,9 @@ fun StyleControls(block: EssayBlock.Paragraph?, onType: (String) -> Unit, onColo
                     }
                 }
             }
+            // Out to the card's edges (it is padded 16), and its rings on the line of the keys above.
             // One row that scrolls, rather than nine dots and a lone tenth on the next line.
-            ColorDots(block.color, onColor, Modifier.horizontalScroll(rememberScrollState()), perRow = NotionColor.entries.size)
+            ColorDots(block.color, onColor, Modifier.bleed(16.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), perRow = NotionColor.entries.size)
         }
     }
 }

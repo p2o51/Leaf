@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
@@ -84,3 +85,11 @@ fun StatusBarScrim(visible: Boolean, modifier: Modifier = Modifier, color: Color
 @Composable
 fun BarShade(color: Color, modifier: Modifier = Modifier) =
     Box(modifier.fillMaxWidth().height(16.dp).background(Brush.verticalGradient(*smoothFade(color, color.copy(alpha = 0f)).toTypedArray())))
+
+/** Lets a row that scrolls sideways run out to its card's edges, over the card's own [by] of padding on each side. */
+fun Modifier.bleed(by: Dp): Modifier = layout { measurable, constraints ->
+    val extra = (by * 2).roundToPx()
+    val width = constraints.maxWidth + extra
+    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-extra / 2, 0) }
+}
