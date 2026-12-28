@@ -39,6 +39,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -333,6 +334,7 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopComm
                                     back = essayBack,
                                     editor = openEssay?.let { e ->
                                         { m ->
+                                            DisposableEffect(e.id) { onDispose { vm.leftEssay(e.id) } }
                                             EssayEditor(
                                                 e, allScribbles, EditorSync(connection != null, syncStatus, unsent), vm::closeEssay, vm::updateEssay, { id -> vm.removeBlock(e.id, id) }, m,
                                                 onMoveBlock = { id, to -> vm.moveBlock(e.id, id, to) },

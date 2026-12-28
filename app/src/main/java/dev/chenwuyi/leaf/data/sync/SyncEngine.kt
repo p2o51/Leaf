@@ -21,6 +21,7 @@ import dev.chenwuyi.leaf.data.notion.RemoteScribble
 import dev.chenwuyi.leaf.data.settings.Connection
 import dev.chenwuyi.leaf.data.settings.ConnectionStore
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -80,6 +81,11 @@ class SyncEngine(
     @Volatile private var current: Job? = null
     private val statusState = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
     val status: StateFlow<SyncStatus> = statusState.asStateFlow()
+
+    /** Essays whose page Notion was asked for and that are not linked to one: it may exist all the same. */
+    private val creating: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    fun beingCreated(essayId: String): Boolean = essayId in creating
 
     /** One piece of sync work at a time; [alone] cuts it short, and it then returns [cut]. */
     private suspend fun <T> turn(cut: T, work: suspend () -> T): T = mutex.withLock {
@@ -256,8 +262,17 @@ class SyncEngine(
     /** The essay's page, created when it has none yet; null when the essay was deleted while it was being created. */
     private suspend fun pageOf(token: String, c: Connection, row: EssayEntity): String? {
         row.pageId?.let { return it }
-        val id = notion.createPage(token, source(c), row.title, LeafSchema.TypeEssay)
-        if (dao.linkEssay(row.id, id) > 0) return id
+        creating += row.id
+        val id = try {
+            notion.createPage(token, source(c), row.title, LeafSchema.TypeEssay)
+        } catch (failure: NotionException) {
+            // A refusal is a clear no. With no answer in time, or one that makes no sense, the page may be there.
+            if (failure.reason != NotionFailure.Unavailable && failure.reason != NotionFailure.InvalidResponse) creating -= row.id
+            throw failure
+        }
+        val linked = dao.linkEssay(row.id, id) > 0
+        creating -= row.id
+        if (linked) return id
         notion.trashPage(token, id)
         return null
     }

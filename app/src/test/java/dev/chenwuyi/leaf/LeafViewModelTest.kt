@@ -190,6 +190,32 @@ class LeafViewModelTest {
     }
 
     @Test
+    fun should_drop_an_untouched_essay_when_its_editor_has_gone() {
+        val vm = vm()
+        val before = vm.essays.value.size
+        vm.newEssay()
+        val id = vm.openEssayId.value!!
+        // The editor is also taken down and built again by a rotation, with the essay still open.
+        vm.leftEssay(id)
+        assertEquals(before + 1, vm.essays.value.size)
+        vm.closeEssay()
+        vm.leftEssay(id)
+        assertEquals(before, vm.essays.value.size)
+    }
+
+    @Test
+    fun should_keep_a_new_essay_when_something_was_written_before_leaving() {
+        val vm = vm()
+        vm.newEssay()
+        val essay = vm.essays.value.single { it.id == vm.openEssayId.value }
+        vm.closeEssay()
+        // The 写作台's last words come while it is going, after the essay was closed.
+        vm.updateEssay(essay.copy(title = "题"))
+        vm.leftEssay(essay.id)
+        assertEquals("题", vm.essays.value.single { it.id == essay.id }.title)
+    }
+
+    @Test
     fun should_write_only_the_newest_copy_when_keys_come_faster_than_writes() {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         val stored = mutableListOf<String>()

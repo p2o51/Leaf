@@ -13,6 +13,7 @@ import dev.chenwuyi.leaf.data.TagRules
 import dev.chenwuyi.leaf.data.WallSort
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
@@ -181,6 +182,12 @@ class LeafViewModel(private val repository: LeafRepository, seed: suspend () -> 
 
     /** The editor's newest copy of each essay; the ones before it need no writing any more. */
     private val typed = ConcurrentHashMap<String, Essay>()
+
+    /** The editor has gone from the screen: an essay nothing was put in goes with it. */
+    fun leftEssay(id: String) {
+        // Posted rather than run here: the 写作台 writes its last words as it goes, and those come first.
+        viewModelScope.launch(Dispatchers.Main) { if (openEssayState.value != id) repository.discardIfUntouched(id) }
+    }
 
     fun removeBlock(essayId: String, blockId: String) {
         viewModelScope.launch { repository.removeBlocks(essayId, setOf(blockId)) }

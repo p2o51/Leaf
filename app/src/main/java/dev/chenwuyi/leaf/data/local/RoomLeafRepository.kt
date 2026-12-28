@@ -36,6 +36,7 @@ class RoomLeafRepository(
     private val freshFileUrl: suspend (notionBlockId: String) -> String? = { null },
     private val readPhoto: (String) -> ByteArray? = { null },
     private val downloadPhoto: suspend (String) -> ByteArray? = { null },
+    private val beingCreated: (essayId: String) -> Boolean = { false },
     private val clock: () -> Instant = Instant::now,
     private val newId: () -> String = { UUID.randomUUID().toString() },
 ) : LeafRepository {
@@ -105,7 +106,9 @@ class RoomLeafRepository(
         if (dao.ownCount() == 0) null else dao.photosInUse().toSet() + undoablePhotos
 
     override suspend fun newEssay(): Essay {
-        val e = Essay(newId(), "", listOf(EssayBlock.Paragraph(newId(), "")), NotionColor.Default, null, false, clock(), createdAt = clock())
+        // One time for both: from here on, a later [Essay.editedAt] means something was changed.
+        val now = clock()
+        val e = Essay(newId(), "", listOf(EssayBlock.Paragraph(newId(), "")), NotionColor.Default, null, false, now, createdAt = now)
         write {
             dao.upsertEssays(listOf(e.toEntity()))
             dao.upsertBlocks(e.blocks.mapIndexed { i, b -> b.toEntity(e.id, i, null) })
@@ -206,6 +209,27 @@ class RoomLeafRepository(
             stored.pageId?.let { queue(OutboxOp.DeleteEssay, it) }
         }
     }
+
+    /**
+     * The + of an essay is queued for Notion at once. While that has not started, dropping it here is all it
+     * takes: Notion never hears of the essay. Should it start in the very moment between the check and the
+     * removal, the sync finds no essay to link its new page to and puts the page in the trash.
+     */
+    override suspend fun discardIfUntouched(essayId: String): Unit = editing {
+        write {
+            val row = dao.essay(essayId) ?: return@write
+            if (row.pageId != null || beingCreated(essayId) || !row.untouched() || !dao.blocksOf(essayId).all { it.untouched() }) return@write
+            dao.dropOpsOf(essayId)
+            dao.deleteBlocksOf(listOf(essayId))
+            dao.deleteEssays(listOf(essayId))
+        }
+    }
+
+    private fun EssayEntity.untouched() = !sample && createdAt == editedAt && title.isEmpty() && color == NotionColor.Default.apiName &&
+        !pinned && coverUrl == null && sampleCover == null && tags.isEmpty()
+
+    private fun EssayBlockEntity.untouched() = blockId == null && type == "paragraph" && text.isEmpty() && color == NotionColor.Default.apiName &&
+        scribbleId == null && photo == null && !fixed
 
     override suspend fun copyToEssay(scribbleIds: Set<String>, essayId: String?): String {
         val picked = dao.scribbles(scribbleIds).map { it.toScribble() }

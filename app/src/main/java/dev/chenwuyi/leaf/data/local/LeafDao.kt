@@ -161,6 +161,10 @@ interface LeafDao {
     @Query("SELECT (SELECT COUNT(*) FROM scribbles WHERE sample = 0) + (SELECT COUNT(*) FROM essays WHERE sample = 0)")
     suspend fun ownCount(): Int
 
+    /** Forgets what was still to be sent of an essay that is being removed, its blocks included. */
+    @Query("DELETE FROM outbox WHERE targetId = :essayId OR targetId IN (SELECT id FROM essay_blocks WHERE essayId = :essayId)")
+    suspend fun dropOpsOf(essayId: String)
+
     @Query("DELETE FROM outbox WHERE seq = :seq")
     suspend fun done(seq: Long)
 

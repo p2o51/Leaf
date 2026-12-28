@@ -58,6 +58,7 @@ class AppContainer(context: Context) {
         freshFileUrl = sync::fileUrl,
         readPhoto = photos::read,
         downloadPhoto = photos::download,
+        beingCreated = sync::beingCreated,
     )
 
     init {

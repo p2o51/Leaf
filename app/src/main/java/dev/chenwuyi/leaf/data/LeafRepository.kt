@@ -54,6 +54,12 @@ interface LeafRepository {
 
     /** Removes the essay; in Notion its page goes to the trash. */
     suspend fun deleteEssay(essayId: String)
+
+    /**
+     * Removes an essay nothing was ever put in: made with + and left as it was. Never one that had something
+     * in it, even if that was taken out again, and never one that is in Notion or may be on its way there.
+     */
+    suspend fun discardIfUntouched(essayId: String)
 }
 
 class InMemoryLeafRepository(
@@ -88,7 +94,8 @@ class InMemoryLeafRepository(
     }
 
     override suspend fun newEssay(): Essay {
-        val e = Essay(newId(), "", listOf(EssayBlock.Paragraph(newId(), "")), NotionColor.Default, null, false, clock(), createdAt = clock())
+        val now = clock()
+        val e = Essay(newId(), "", listOf(EssayBlock.Paragraph(newId(), "")), NotionColor.Default, null, false, now, createdAt = now)
         essayState.update { it + e }
         return e
     }
@@ -103,6 +110,10 @@ class InMemoryLeafRepository(
 
     override suspend fun deleteEssay(essayId: String) {
         essayState.update { list -> list.filterNot { it.id == essayId } }
+    }
+
+    override suspend fun discardIfUntouched(essayId: String) {
+        essayState.update { list -> list.filterNot { it.id == essayId && it.untouched() } }
     }
 
     override suspend fun updateEssay(essay: Essay, current: () -> Boolean) {
@@ -122,6 +133,10 @@ class InMemoryLeafRepository(
         return result.id
     }
 }
+
+/** As + left it: nothing written or chosen, and no change ever stored (each one moves [Essay.editedAt]). */
+private fun Essay.untouched(): Boolean = createdAt == editedAt && title.isEmpty() && color == NotionColor.Default && !pinned && cover == null && tags.isEmpty() &&
+    blocks.all { it is EssayBlock.Paragraph && it.text.isEmpty() && it.type == "paragraph" && it.color == NotionColor.Default && !it.fixed }
 
 /** Reordering, kept pure so the editor's live drag and the stored order agree. */
 object BlockOrder {
