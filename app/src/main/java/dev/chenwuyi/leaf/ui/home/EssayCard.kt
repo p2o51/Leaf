@@ -1,13 +1,12 @@
 package dev.chenwuyi.leaf.ui.home
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
-import dev.chenwuyi.leaf.ui.component.onSecondaryClick
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.chenwuyi.leaf.data.Essay
@@ -31,6 +31,7 @@ import dev.chenwuyi.leaf.data.NotionColor
 import dev.chenwuyi.leaf.data.WallRules
 import dev.chenwuyi.leaf.ui.component.animatedLeafShape
 import dev.chenwuyi.leaf.ui.component.leafPress
+import dev.chenwuyi.leaf.ui.component.onSecondaryClick
 import dev.chenwuyi.leaf.ui.component.rememberLeafPressScale
 import dev.chenwuyi.leaf.ui.theme.EssayPreviewStyle
 import dev.chenwuyi.leaf.ui.theme.EssayTitleStyle
@@ -115,7 +116,8 @@ fun EssayCard(essay: Essay, active: Boolean, tall: Boolean, onClick: () -> Unit,
                             // Tags are chips: full round. On plain paper they take paper-high; on a tinted card a faint
                             // ink wash, so they read on any of the nine tones.
                             Modifier.clip(CircleShape).background(if (plain && !active) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)).padding(horizontal = 8.dp, vertical = 3.dp),
-                            style = MaterialTheme.typography.labelMedium,
+                            // Untrimmed, so a Chinese tag and a Latin one stand equally tall on one baseline.
+                            style = MaterialTheme.typography.labelMedium.copy(lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
