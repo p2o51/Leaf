@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -82,9 +83,54 @@ sealed interface Capture {
 
 /**
  * What the sheet holds when [next] arrives while this is still open and unsaved. Words sent to a photo
- * become its words; the sheet itself keeps what was written so far and adds [next]'s words under it.
+ * become its words; the sheet itself keeps what was written so far and adds [next]'s words under it. A
+ * photo gives way to another photo or to speaking, so it is saved first ([givesWayTo], [CaptureHold]).
  */
 fun Capture?.with(next: Capture): Capture = if (this is Capture.Photo && next is Capture.Text) copy(initial = next.initial) else next
+
+/** Whether [next] takes the place of the photo this holds: a scribble has room for one, and only words can join it. */
+internal fun Capture?.givesWayTo(next: Capture): Boolean = this is Capture.Photo && next !is Capture.Text && (next as? Capture.Photo)?.picture != picture
+
+/**
+ * What is open in the sheet while more can arrive from outside. A waiting photo that has to give way becomes
+ * a scribble of its own, with what was written to it so far, through [keep].
+ */
+class CaptureHold(private val keep: (text: String, color: NotionColor, photo: Picture) -> Unit) {
+    var capture by mutableStateOf<Capture?>(null)
+        private set
+
+    /** The sheet open now came over a photo that was saved for it. */
+    var keptPhoto by mutableStateOf(false)
+        private set
+
+    private var text = ""
+    private var color = NotionColor.Default
+
+    fun open(first: Capture?) {
+        capture = first
+    }
+
+    fun close() {
+        capture = null
+    }
+
+    /** The sheet tells what its form holds, so it can be saved from here the moment something else arrives. */
+    fun drafted(text: String, color: NotionColor) {
+        this.text = text
+        this.color = color
+    }
+
+    fun arrive(next: Capture) {
+        val waiting = capture
+        val givesWay = waiting.givesWayTo(next)
+        if (givesWay) {
+            keep(text, color, (waiting as Capture.Photo).picture)
+            drafted("", NotionColor.Default)
+        }
+        keptPhoto = givesWay || (keptPhoto && waiting != null)
+        capture = waiting.with(next)
+    }
+}
 
 /** [more] on a line of its own under [draft]. */
 internal fun addLine(draft: String, more: String): String = when {
@@ -116,7 +162,8 @@ private val SheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 
 /**
  * One sheet for every way of adding a scribble: a line of text, a colour, and for photos the picture and a
- * caption. [hint] is a quiet line under the voice sheet's title (VoiceHint), null almost always.
+ * caption. [hint] is a quiet line under the sheet's title (VoiceHint, a photo saved to make room), null
+ * almost always. [onDraft] hears what the form holds as it changes.
  */
 @Composable
 fun CaptureSheet(
@@ -125,6 +172,7 @@ fun CaptureSheet(
     onDismiss: () -> Unit,
     onSave: (text: String, color: NotionColor, photo: Picture?) -> Unit,
     hint: String? = null,
+    onDraft: (text: String, color: NotionColor) -> Unit = { _, _ -> },
 ) {
     // After 完成 the sheet stays a moment with a tick and 记下了, then slides away (Paw's SheetFinisher),
     // instead of vanishing the instant the scribble is saved. The scribble itself is saved at once.
@@ -139,11 +187,12 @@ fun CaptureSheet(
         }
     }
     // One opening of the sheet is one draft. What arrives while it is open (a second share, over an unsaved
-    // first) joins the draft; what arrives after it was saved or closed starts an empty one.
+    // first) joins the draft; what arrives after it was saved or closed, or in place of a photo that was
+    // saved to make room, starts an empty one.
     var draft by rememberSaveable { mutableIntStateOf(0) }
     var last by remember { mutableStateOf<Capture?>(null) }
     if (capture != last) {
-        if (last == null || done) draft++
+        if (last == null || done || (capture != null && last.givesWayTo(capture))) draft++
         last = capture
     }
     // A new capture opens on the form, also when it comes during the pause.
@@ -175,7 +224,7 @@ fun CaptureSheet(
                 if (finished) {
                     SheetDone()
                 } else {
-                    SheetBody(shown, draft, voice, hint) { text, color, photo ->
+                    SheetBody(shown, draft, voice, hint, onDraft) { text, color, photo ->
                         finishing = true
                         done = true
                         onSave(text, color, photo)
@@ -215,7 +264,7 @@ private fun SheetDone() {
 }
 
 @Composable
-private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: String?, onSave: (String, NotionColor, Picture?) -> Unit) {
+private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: String?, onDraft: (String, NotionColor) -> Unit, onSave: (String, NotionColor, Picture?) -> Unit) {
     // Words that were put in (shared, spoken) leave the cursor after them, where writing goes on.
     fun ending(words: String) = TextFieldValue(words, TextRange(words.length))
     var field by rememberSaveable(draft, stateSaver = TextFieldValue.Saver) { mutableStateOf(ending(capture.initial)) }
@@ -227,6 +276,7 @@ private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: S
         taken = capture.saved()
         field = ending(addLine(text, capture.initial))
     }
+    SideEffect { onDraft(field.text, color) }
     val focus = remember { FocusRequester() }
     val photo = (capture as? Capture.Photo)?.picture
     val canSave = text.isNotBlank() || photo != null
@@ -262,7 +312,7 @@ private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: S
             },
             style = MaterialTheme.typography.titleMedium,
         )
-        if (isVoice && hint != null) {
+        if (hint != null) {
             Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (photo != null) {
@@ -288,7 +338,11 @@ private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: S
             }
             if (!(isVoice && !live.isNullOrEmpty())) BasicTextField(
                 field,
-                { field = it },
+                {
+                    field = it
+                    // At once, not with the next frame: a share can come in between.
+                    onDraft(it.text, color)
+                },
                 Modifier.fillMaxWidth().focusRequester(focus),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),

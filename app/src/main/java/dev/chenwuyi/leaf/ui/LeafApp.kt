@@ -366,7 +366,7 @@ fun LeafApp(vm: LeafViewModel, settings: SettingsViewModel, desktop: DesktopComm
         CaptureSheet(
             capture,
             voice,
-            hint = if (hintShown) VoiceHint.Text else null,
+            hint = if (hintShown && capture !is Capture.Text && capture !is Capture.Photo) VoiceHint.Text else null,
             onDismiss = { capture = null },
             onSave = { text, color, photo ->
                 capture = null
