@@ -17,10 +17,22 @@ DeskTextTests.swift` runs the same 21 cases.
 ## Local first
 
 The library lives in `~/Library/Application Support/Leaf` (JSON files). Typing only touches the text view;
-600 ms after the pen stops the essay is written there and its changes are queued for Notion, and the queue
-is pushed about 1.5 s later. While an essay is open and Leaf is in front, that one page is fetched again
-every 30 s (and right away when you come back to the window); everything else syncs every 5 minutes.
-A fetched body never overwrites edits still waiting to go out. 来源 marks stay on this Mac.
+600 ms after the pen stops (or every 5 s of writing without a pause, and before quitting or leaving the
+essay) it is written there and its changes are queued for Notion, and the queue is pushed about 1.5 s later.
+While an essay is open and Leaf is in front, that one page is fetched again every 30 s (and right away when
+you come back to the window); everything else syncs every 5 minutes. 来源 marks stay on this Mac.
+
+What the code promises, and `Tests/LeafCoreTests` checks:
+
+- A change leaves the queue only when Notion has taken it. What Notion refuses stays, is said in the
+  sidebar, and is tried again; nothing fetched is written over it.
+- Creating is noted on the disk first (`Sent`). After a lost answer or a crash the next try looks for the
+  page or block before making another one.
+- The desk writes only the blocks the writer changed (`DeskWrite.base`), so news it hasn't taken in yet, or
+  a second window, is never undone. In the same paragraph the last writer wins, as on Android.
+- Signing in again keeps everything; moving to another database or disconnecting asks when something is
+  unsent.
+- A library file that can't be read goes into `broken-<time>/` next to it, never under a new empty one.
 
 ## Build and run
 
@@ -28,19 +40,23 @@ Needs macOS 14+ and the Xcode command line tools (no Xcode project, no developer
 
 ```sh
 cd apple/Leaf
-swift test                      # LeafCore: desk rules (21 cases shared with Android), Notion mapping, sync
+swift test                      # desk rules (21 cases shared with Android), sync against a fake Notion, the desk
 scripts/bundle.sh               # → build/Leaf.app (ad-hoc signed)
 open build/Leaf.app
 ```
 
 `swift run LeafMac` also works for a quick look, but sign-in with Notion needs the bundled app.
 
+`LeafMac --data <folder>` runs on that folder instead of the real library, with its own settings and the
+login only in memory. `LeafMac --shots <folder>` drives the app through its screens on a throwaway library
+and saves a picture of each.
+
 ## Notion
 
 Settings (⌘,) → 用 Notion 登录 goes through `notion-oauth-relay`, the same Worker and `leaf://notion-oauth`
 callback as Android, so nothing changes on the relay. A pasted internal-integration token works too. The
 credential is kept in the login Keychain. Because the app is ad-hoc signed, macOS may ask once after each
-rebuild whether Leaf may read its Keychain item.
+rebuild whether Leaf may read its Keychain item. When a login runs out, Settings → 重新登录.
 
 ## Shortcuts
 
