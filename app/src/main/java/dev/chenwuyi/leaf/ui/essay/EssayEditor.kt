@@ -289,6 +289,9 @@ fun EssayEditor(
     }
     // The insert grid stands in for the keyboard: tapping back into the text brings the keyboard and drops the grid.
     LaunchedEffect(keyboardUp) { if (keyboardUp && panel == ToolPanel.Insert) panel = ToolPanel.None }
+    // Back closes what lies over the page before it leaves the essay.
+    BackHandler(panel != ToolPanel.None) { panel = ToolPanel.None }
+    BackHandler(picking) { picking = false }
     BackHandler(outlineOpen) { outlineOpen = false }
 
     val flash = rememberSyncFlash(sync, lastEdit)
