@@ -8,9 +8,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +66,7 @@ import dev.chenwuyi.leaf.ui.component.ScribbleChip
 import dev.chenwuyi.leaf.ui.component.sharedKey
 import dev.chenwuyi.leaf.ui.component.sharedScribble
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
+import dev.chenwuyi.leaf.ui.theme.MenuShape
 
 class WallActions(
     val close: () -> Unit,
@@ -161,7 +162,7 @@ private fun WallScribble(s: Scribble, mark: ChipMark, selecting: Boolean, action
                 }
             },
         )
-        DropdownMenu(menu && !selecting, onDismissRequest = { menu = false }, shape = RoundedCornerShape(20.dp)) {
+        DropdownMenu(menu && !selecting, onDismissRequest = { menu = false }, shape = MenuShape) {
             ScribbleMenu(
                 s,
                 onRecolor = { c ->
@@ -227,7 +228,7 @@ private fun TopBarRow(state: WallState, title: String, selecting: Boolean, actio
             var sortOpen by remember { mutableStateOf(false) }
             Box {
                 Pill(state.sort.label, R.drawable.ic_sym_sort) { sortOpen = true }
-                DropdownMenu(sortOpen, { sortOpen = false }, shape = RoundedCornerShape(20.dp)) {
+                DropdownMenu(sortOpen, { sortOpen = false }, shape = MenuShape) {
                     WallSort.entries.forEach { s ->
                         DropdownMenuItem(
                             text = { Text(s.label) },
@@ -266,14 +267,14 @@ private fun SelectionBar(selected: Set<String>, essays: List<Essay>, actions: Wa
         var copyOpen by remember { mutableStateOf(false) }
         Box {
             BarButton("颜色", R.drawable.ic_sym_color, enabled) { colorOpen = true }
-            DropdownMenu(colorOpen, { colorOpen = false }, shape = RoundedCornerShape(24.dp)) {
+            DropdownMenu(colorOpen, { colorOpen = false }, shape = MenuShape) {
                 ColorDots(null, { actions.recolor(selected, it); colorOpen = false }, Modifier.padding(8.dp))
             }
         }
         Box {
             BarButton("复制到随笔", R.drawable.ic_sym_copy, enabled) { copyOpen = true }
             // Second-level menu: a new essay, or one of the existing ones (appended at the end as synced blocks).
-            DropdownMenu(copyOpen, { copyOpen = false }, shape = RoundedCornerShape(20.dp)) {
+            DropdownMenu(copyOpen, { copyOpen = false }, shape = MenuShape) {
                 Text("复制 ${selected.size} 条到", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 DropdownMenuItem(text = { Text("新建一篇随笔") }, onClick = { copyOpen = false; actions.copyToEssay(selected, null) })
                 if (essays.isNotEmpty()) HorizontalDivider()

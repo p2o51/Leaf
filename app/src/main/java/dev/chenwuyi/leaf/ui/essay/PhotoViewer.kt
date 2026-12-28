@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,7 +56,7 @@ import dev.chenwuyi.leaf.R
 import dev.chenwuyi.leaf.data.EssayBlock
 import dev.chenwuyi.leaf.ui.component.PictureView
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
-import androidx.compose.material3.DropdownMenu
+import dev.chenwuyi.leaf.ui.theme.MenuShape
 
 /**
  * The same three actions wherever a photo offers a menu: the ⋮ in the viewer and a long press in the page.
@@ -116,7 +117,7 @@ internal fun PhotoViewer(
                 Spacer(Modifier.weight(1f))
                 Box {
                     Disc({ menu = true }) { Icon(painterResource(R.drawable.ic_sym_more_vertical), "更多", tint = Color.White) }
-                    DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                    DropdownMenu(menu, onDismissRequest = { menu = false }, shape = MenuShape) {
                         PhotoMenuItems(
                             hasCaption = current.caption.isNotEmpty(),
                             onCaption = { menu = false; editing = true },

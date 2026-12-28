@@ -104,6 +104,7 @@ import dev.chenwuyi.leaf.ui.component.BarShade
 import dev.chenwuyi.leaf.ui.component.PictureView
 import dev.chenwuyi.leaf.ui.component.StatusBarScrim
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
+import dev.chenwuyi.leaf.ui.theme.MenuShape
 import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -703,7 +704,7 @@ private fun DeskBar(
                 Box {
                     var menu by remember { mutableStateOf(false) }
                     IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_sym_more_vertical), "更多") }
-                    DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                    DropdownMenu(menu, onDismissRequest = { menu = false }, shape = MenuShape) {
                         StyleRule.entries.forEach { r ->
                             DropdownMenuItem(
                                 text = { Text(r.label) },

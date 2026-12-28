@@ -108,8 +108,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -136,6 +136,7 @@ import dev.chenwuyi.leaf.ui.theme.EditorTitleStyle
 import dev.chenwuyi.leaf.ui.theme.EssayHeadlineStyle
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
 import dev.chenwuyi.leaf.ui.theme.LocalNotionTones
+import dev.chenwuyi.leaf.ui.theme.MenuShape
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
@@ -748,7 +749,7 @@ private fun EditorTopBar(
             Box {
                 var menu by remember { mutableStateOf(false) }
                 BarKey(disc, { menu = true }) { Icon(painterResource(R.drawable.ic_sym_more_vertical), "更多") }
-                DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                DropdownMenu(menu, onDismissRequest = { menu = false }, shape = MenuShape) {
                     DropdownMenuItem(
                         text = { Text(if (hasCover) "换封面" else "添加封面") },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_sym_image), null) },
@@ -784,7 +785,7 @@ private fun CoverImage(cover: Picture, height: androidx.compose.ui.unit.Dp, onPi
     var menu by remember { mutableStateOf(false) }
     Box {
         PictureView(cover, Modifier.fillMaxWidth().height(height).clickable(onClickLabel = "封面") { menu = true })
-        DropdownMenu(menu, onDismissRequest = { menu = false }, modifier = Modifier) {
+        DropdownMenu(menu, onDismissRequest = { menu = false }, shape = MenuShape) {
             DropdownMenuItem(text = { Text("换封面") }, leadingIcon = { Icon(painterResource(R.drawable.ic_sym_image), null) }, onClick = { menu = false; onPick() })
             DropdownMenuItem(text = { Text("移除封面") }, leadingIcon = { Icon(painterResource(R.drawable.ic_sym_image_off), null) }, onClick = { menu = false; onRemove() })
         }
@@ -992,7 +993,7 @@ private fun PhotoBlock(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box {
             PictureView(block.picture, pictureModifier.fillMaxWidth().heightIn(min = 160.dp).height(220.dp).clip(RoundedCornerShape(24.dp)))
-            DropdownMenu(menuOpen, onDismissRequest = onMenuDismiss) {
+            DropdownMenu(menuOpen, onDismissRequest = onMenuDismiss, shape = MenuShape) {
                 PhotoMenuItems(block.caption.isNotEmpty(), onCaption = onCaptionStart, onSave = onSave, onDelete = onRemove)
             }
         }
