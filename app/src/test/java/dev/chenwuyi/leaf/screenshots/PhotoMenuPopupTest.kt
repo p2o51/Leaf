@@ -5,11 +5,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import dev.chenwuyi.leaf.data.Essay
@@ -59,5 +63,17 @@ class PhotoMenuPopupTest {
         compose.onRoot().performTouchInput { click(Offset(centerX, 280.dp.toPx())) }
         compose.waitForIdle()
         compose.onNode(hasContentDescription("关闭")).assertExists()
+    }
+
+    @Test
+    fun should_open_a_caption_field_when_the_menu_asks_for_one() {
+        page()
+        compose.onRoot().performTouchInput { longClick(Offset(centerX, 280.dp.toPx())) }
+        compose.waitForIdle()
+        compose.onNode(hasText("添加标注") and hasAnyAncestor(isPopup())).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and isFocused()).performTextInput("晚霞")
+        compose.waitForIdle()
+        compose.onNode(hasText("晚霞")).assertExists()
     }
 }

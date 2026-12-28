@@ -419,8 +419,11 @@ fun EssayEditor(
                             items(draft.blocks, key = { it.id }) { block ->
                                 val requester = remember(block.id) { FocusRequester().also { requesters[block.id] = it } }
                                 val track = Modifier.focusRequester(requester).onFocusChanged {
+                                    // A field reports "not focused" once as it appears; only a caption that had the cursor and
+                                    // lost it closes again, or asking for one shut it before a word was written.
+                                    val left = !it.isFocused && focused == block.id
                                     if (it.isFocused) focused = block.id
-                                    if (!it.isFocused && captioning == block.id && (block as? EssayBlock.Photo)?.caption.isNullOrEmpty()) captioning = null
+                                    if (left && captioning == block.id && (block as? EssayBlock.Photo)?.caption.isNullOrEmpty()) captioning = null
                                 }
                                 val dragging = drag.draggingId == block.id
                                 val lift = if (dragging) {
