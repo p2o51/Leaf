@@ -4,6 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import dev.chenwuyi.leaf.data.NotionColor
 
 /** A scribble. [blockId] is null until the outbox has appended it to the wall page. */
 @Entity(tableName = "scribbles", indices = [Index("blockId", unique = true)])
@@ -62,6 +63,17 @@ data class EssayBlockEntity(
     /** A Notion text block Leaf cannot rewrite losslessly (RemoteBlock.fixed), so it is not dragged. */
     @ColumnInfo(defaultValue = "0") val fixed: Boolean = false,
 )
+
+/**
+ * As + left it: nothing written or chosen, and no change ever stored (each one moves [EssayEntity.editedAt]).
+ * [blocks] are all of the essay's. A body never loaded from Notion is unknown, so it does not count as empty.
+ */
+internal fun EssayEntity.untouched(blocks: List<EssayBlockEntity>): Boolean =
+    !sample && bodyLoaded && createdAt == editedAt && title.isEmpty() && color == NotionColor.Default.apiName &&
+        !pinned && coverUrl == null && sampleCover == null && tags.isEmpty() && blocks.all { it.untouched() }
+
+private fun EssayBlockEntity.untouched() = blockId == null && type == "paragraph" && text.isEmpty() && color == NotionColor.Default.apiName &&
+    scribbleId == null && photo == null && !fixed
 
 /** One change waiting to reach Notion. Processed strictly in [seq] order so creations precede edits. */
 @Entity(tableName = "outbox")

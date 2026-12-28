@@ -53,6 +53,7 @@ class AppContainer(context: Context) {
         isConnected = { connection.connection.value != null },
         requestSync = { scheduler.request() },
         importPhoto = photos::import,
+        canReadPhoto = photos::canRead,
         loadBody = sync::loadBody,
         refreshBody = sync::refreshBody,
         freshFileUrl = sync::fileUrl,
@@ -63,6 +64,7 @@ class AppContainer(context: Context) {
 
     init {
         WidgetUpdates.start(context, scope, repository.scribbles)
+        scope.launch { runCatching { repository.discardLeftovers() } }
         // Unused photos only take up space; if anything about this fails, they stay.
         scope.launch(Dispatchers.IO) { runCatching { photos.sweep { repository.photosInUse() } } }
     }

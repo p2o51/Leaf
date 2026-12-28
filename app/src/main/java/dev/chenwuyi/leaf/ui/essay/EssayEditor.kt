@@ -181,6 +181,7 @@ import java.time.ZoneId
 import java.util.UUID
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -213,6 +214,9 @@ fun EssayEditor(
     modifier: Modifier = Modifier,
     onMoveBlock: (blockId: String, toIndex: Int) -> Unit = { _, _ -> },
     onCover: (Picture?) -> Unit = {},
+    // A photo is looked at before it becomes a block; [onUnreadable] hears how many were left out.
+    canRead: suspend (Picture) -> Boolean = { true },
+    onUnreadable: (Int) -> Unit = {},
     start: EditorStart = EditorStart(),
     onOpenFile: (EssayBlock.Attachment) -> Unit = {},
     onSavePhoto: (EssayBlock.Photo) -> Unit = {},
@@ -306,8 +310,32 @@ fun EssayEditor(
         if (focus != null) focusNext = focus
         panel = ToolPanel.None
     }
+    // Photos being looked at. Leaving the page meanwhile puts them in as they are, and the store looks at them
+    // instead: a slow one is never lost.
+    val looking = remember(essay.id) { mutableListOf<() -> Unit>() }
+    DisposableEffect(essay.id) {
+        onDispose {
+            looking.toList().forEach { it() }
+            looking.clear()
+        }
+    }
+    fun insertPhotos(photos: List<EssayBlock.Photo>, color: NotionColor = NotionColor.Default) {
+        val after = writing
+        val putIn = { blocks: List<EssayBlock> -> if (blocks.isNotEmpty()) edit(EditorEdits.insertAfter(draft, after, blocks)) }
+        val asTheyAre = { putIn(photos) }
+        looking += asTheyAre
+        panel = ToolPanel.None
+        scope.launch {
+            val good = photos.filter { canRead(it.picture) }
+            // Not in the middle of a key's move to the next block, or of a drag.
+            snapshotFlow { typing.transit == null && drag.draggingId == null }.first { it }
+            if (!looking.remove(asTheyAre)) return@launch
+            putIn(photos.mapNotNull { if (it in good) it else EditorEdits.withoutPicture(it, color) })
+            if (good.size < photos.size) onUnreadable(photos.size - good.size)
+        }
+    }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) insert(listOf(EssayBlock.Photo(newId(), Picture.Local(uri.toString()))), null)
+        if (uri != null) insertPhotos(listOf(EssayBlock.Photo(newId(), Picture.Local(uri.toString()))))
     }
     val pickCover = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) onCover(Picture.Local(uri.toString()))
@@ -330,7 +358,13 @@ fun EssayEditor(
             else -> EditorEdits.blank(kind, newId).let { insert(listOf(it), it.id) }
         }
     }
-    val onScribble: (Scribble) -> Unit = { s -> EditorEdits.fromScribble(s, newId)?.let { insert(listOf(it), (it as? EssayBlock.Paragraph)?.id) } }
+    val onScribble: (Scribble) -> Unit = { s ->
+        when (val block = EditorEdits.fromScribble(s, newId)) {
+            null -> {}
+            is EssayBlock.Photo -> insertPhotos(listOf(block), s.color)
+            else -> insert(listOf(block), block.id)
+        }
+    }
     LaunchedEffect(focusNext, draft.blocks.size) {
         val id = focusNext ?: return@LaunchedEffect
         requesters[id]?.let {

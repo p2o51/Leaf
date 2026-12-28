@@ -15,6 +15,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -31,6 +33,7 @@ class RoomLeafRepository(
     private val isConnected: () -> Boolean,
     private val requestSync: () -> Unit,
     private val importPhoto: (String) -> String? = { it },
+    private val canReadPhoto: (String) -> Boolean = { true },
     private val loadBody: suspend (essayId: String) -> Unit = {},
     private val refreshBody: suspend (essayId: String) -> Unit = {},
     private val freshFileUrl: suspend (notionBlockId: String) -> String? = { null },
@@ -58,8 +61,10 @@ class RoomLeafRepository(
         }
     }
 
-    override suspend fun addScribble(text: String, color: NotionColor, photo: Picture?): Scribble = withContext(NonCancellable) {
-        val stored = (photo as? Picture.Local)?.let { copied(it.uri)?.let(Picture::Local) } ?: photo
+    override suspend fun addScribble(text: String, color: NotionColor, photo: Picture?): Scribble? = withContext(NonCancellable) {
+        // Keeping the link to a photo that cannot be copied would leave a blank picture on the wall for good.
+        val stored = if (photo is Picture.Local) copied(photo.uri)?.let(Picture::Local) else photo
+        if (stored == null && text.isBlank()) return@withContext null
         val s = Scribble(newId(), text.trim(), color, clock(), stored)
         write {
             dao.upsertScribbles(listOf(s.toEntity()))
@@ -67,6 +72,9 @@ class RoomLeafRepository(
         }
         s
     }
+
+    override suspend fun canRead(picture: Picture): Boolean =
+        picture !is Picture.Local || withContext(Dispatchers.IO) { runCatching { canReadPhoto(picture.uri) }.getOrDefault(false) }
 
     override suspend fun recolor(ids: Set<String>, color: NotionColor) = write {
         val changed = dao.scribbles(ids).filter { it.color != color.apiName }.map { it.copy(color = color.apiName) }
@@ -105,10 +113,14 @@ class RoomLeafRepository(
     suspend fun photosInUse(): Set<String>? =
         if (dao.ownCount() == 0) null else dao.photosInUse().toSet() + undoablePhotos
 
+    /** Essays made since Leaf started: one of them can be open, waiting for its first word. */
+    private val madeHere: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     override suspend fun newEssay(): Essay {
         // One time for both: from here on, a later [Essay.editedAt] means something was changed.
         val now = clock()
         val e = Essay(newId(), "", listOf(EssayBlock.Paragraph(newId(), "")), NotionColor.Default, null, false, now, createdAt = now)
+        madeHere += e.id
         write {
             dao.upsertEssays(listOf(e.toEntity()))
             dao.upsertBlocks(e.blocks.mapIndexed { i, b -> b.toEntity(e.id, i, null) })
@@ -121,11 +133,19 @@ class RoomLeafRepository(
     // Editor writes are launched per keystroke; one at a time keeps a removal from being written back.
     private val essayWrites = Mutex()
 
+    private val unreadableState = MutableSharedFlow<Int>(extraBufferCapacity = 16)
+    override val unreadable: Flow<Int> = unreadableState.asSharedFlow()
+
+    /** New photo blocks that could not be read. The editor may send one a few times more until it takes over what was stored. */
+    private val leftOut: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     override suspend fun updateEssay(essay: Essay, current: () -> Boolean): Unit = editing {
         if (!current()) return@editing
         // Copying a picked photo is slow, so it happens before the transaction.
-        val blocks = essay.blocks.map { it.storedPhoto() }
+        val known = leftOut.size
+        val blocks = essay.blocks.mapNotNull { it.storedPhoto() }
         write { store(essay.copy(blocks = blocks)) }
+        if (leftOut.size > known) unreadableState.emit(leftOut.size - known)
     }
 
     private suspend fun store(essay: Essay) {
@@ -189,7 +209,7 @@ class RoomLeafRepository(
 
     override suspend fun setCover(essayId: String, cover: Picture?) {
         val url = when (cover) {
-            is Picture.Local -> if (cover.uri.startsWith("content:")) copied(cover.uri) ?: return else cover.uri
+            is Picture.Local -> if (cover.uri.startsWith("content:")) copied(cover.uri) ?: return unreadableState.emit(1) else cover.uri
             is Picture.Remote -> cover.url
             else -> null
         }
@@ -211,25 +231,29 @@ class RoomLeafRepository(
     }
 
     /**
-     * The + of an essay is queued for Notion at once. While that has not started, dropping it here is all it
-     * takes: Notion never hears of the essay. Should it start in the very moment between the check and the
-     * removal, the sync finds no essay to link its new page to and puts the page in the trash.
+     * The + of an essay is queued for Notion at once, but the sync makes no page for it while it is untouched,
+     * so dropping it here is all it takes: Notion never hears of the essay.
      */
     override suspend fun discardIfUntouched(essayId: String): Unit = editing {
         write {
-            val row = dao.essay(essayId) ?: return@write
-            if (row.pageId != null || beingCreated(essayId) || !row.untouched() || !dao.blocksOf(essayId).all { it.untouched() }) return@write
-            dao.dropOpsOf(essayId)
-            dao.deleteBlocksOf(listOf(essayId))
-            dao.deleteEssays(listOf(essayId))
+            discard(dao.essay(essayId) ?: return@write)
         }
     }
 
-    private fun EssayEntity.untouched() = !sample && createdAt == editedAt && title.isEmpty() && color == NotionColor.Default.apiName &&
-        !pinned && coverUrl == null && sampleCover == null && tags.isEmpty()
+    /**
+     * Untouched essays whose editor never got to say it was left, because Leaf was killed while it was open.
+     * For when Leaf starts; one made since then is left alone, it may be on screen.
+     */
+    suspend fun discardLeftovers(): Unit = editing {
+        write { dao.allEssays().filter { it.id !in madeHere }.forEach { discard(it) } }
+    }
 
-    private fun EssayBlockEntity.untouched() = blockId == null && type == "paragraph" && text.isEmpty() && color == NotionColor.Default.apiName &&
-        scribbleId == null && photo == null && !fixed
+    private suspend fun discard(row: EssayEntity) {
+        if (row.pageId != null || beingCreated(row.id) || !row.untouched(dao.blocksOf(row.id))) return
+        dao.dropOpsOf(row.id)
+        dao.deleteBlocksOf(listOf(row.id))
+        dao.deleteEssays(listOf(row.id))
+    }
 
     override suspend fun copyToEssay(scribbleIds: Set<String>, essayId: String?): String {
         val picked = dao.scribbles(scribbleIds).map { it.toScribble() }
@@ -267,14 +291,21 @@ class RoomLeafRepository(
     /**
      * A photo picked into an essay arrives as a content URI; keep a copy, like a scribble's. The editor
      * may keep sending the content URI until it adopts the stored row, so a block already stored reuses
-     * its copy instead of importing the photo again on every keystroke.
+     * its copy instead of importing the photo again on every keystroke. A new photo that cannot be read is left
+     * out, only its words stay; a block already stored is never taken away here.
      */
-    private suspend fun EssayBlock.storedPhoto(): EssayBlock {
+    private suspend fun EssayBlock.storedPhoto(): EssayBlock? {
         val block = this as? EssayBlock.Photo ?: return this
         val local = block.picture as? Picture.Local ?: return this
         if (!local.uri.startsWith("content:")) return this
-        dao.block(id)?.photo?.takeIf { it.startsWith("file:") }?.let { return block.copy(picture = Picture.Local(it)) }
-        val copy = copied(local.uri) ?: return this
+        val stored = dao.block(id)
+        stored?.photo?.takeIf { it.startsWith("file:") }?.let { return block.copy(picture = Picture.Local(it)) }
+        val copy = if (id in leftOut) null else copied(local.uri)
+        if (copy == null) {
+            if (stored?.photo != null) return this
+            leftOut += id
+            return block.caption.takeIf { it.isNotBlank() }?.let { EssayBlock.Paragraph(id, it) }
+        }
         return block.copy(picture = Picture.Local(copy))
     }
 

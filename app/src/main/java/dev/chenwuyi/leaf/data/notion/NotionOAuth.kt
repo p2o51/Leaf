@@ -8,10 +8,12 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -93,7 +95,10 @@ class HttpNotionOAuthRelay(
 
     override suspend fun refresh(refreshToken: String) = post("refresh", JSONObject().put("refresh_token", refreshToken))
 
-    private suspend fun post(route: String, body: JSONObject): NotionOAuthTokens {
+    // Off the main thread, as NotionClient: signing in starts there, and the reply must not be read or closed on it.
+    private suspend fun post(route: String, body: JSONObject): NotionOAuthTokens = withContext(Dispatchers.IO) { send(route, body) }
+
+    private suspend fun send(route: String, body: JSONObject): NotionOAuthTokens {
         val request = Request.Builder()
             .url(baseUrl.newBuilder().addPathSegment(app).addPathSegment(route).build())
             .header("Accept", "application/json")

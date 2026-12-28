@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -104,6 +105,7 @@ class CaptureDraftTest {
     private data class Kept(val text: String, val color: NotionColor, val photo: Picture?)
 
     private val scribbles = mutableListOf<Kept>()
+    private val broken = mutableSetOf<Picture>()
     private val hold = CaptureHold { text, color, photo -> scribbles += Kept(text, color, photo) }
     private fun photo(n: Int, words: String = "") = Capture.Photo(Picture.Local("content://media/$n"), words)
 
@@ -121,6 +123,8 @@ class CaptureDraftTest {
                     { text, color, photo -> scribbles += Kept(text, color, photo); hold.close() },
                     hint = if (hold.keptPhoto) "上一张照片已经记下了" else null,
                     onDraft = hold::drafted,
+                    canRead = { it !in broken },
+                    onUnreadable = hold::cannotRead,
                 )
             }
         }
@@ -180,5 +184,52 @@ class CaptureDraftTest {
         compose.onNode(hasText("完成")).performClick()
         compose.waitForIdle()
         assertEquals(listOf(Kept("第一句", NotionColor.Default, Picture.Local("content://media/1"))), scribbles)
+    }
+
+    // ---- a photo that cannot be read ------------------------------------------------------------
+
+    private fun broken(n: Int, words: String = "") = photo(n, words).also { broken += it.picture }
+    private fun save() {
+        compose.onNode(hasText("完成")).performClick()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun should_say_so_and_save_only_the_words_when_the_shared_photo_cannot_be_read() {
+        openHold(broken(1, "晚霞"))
+        compose.onNode(hasText("这张照片读不出来")).assertExists()
+        assertEquals("the words are there once", "晚霞", field())
+        save()
+        assertEquals(listOf(Kept("晚霞", NotionColor.Default, null)), scribbles)
+    }
+
+    @Test
+    fun should_have_nothing_to_save_when_the_shared_photo_cannot_be_read_and_came_alone() {
+        openHold(broken(1))
+        compose.onNode(hasText("这张照片读不出来")).assertExists()
+        compose.onNode(hasText("完成")).assertIsNotEnabled()
+        save()
+        assertEquals(emptyList<Kept>(), scribbles)
+    }
+
+    @Test
+    fun should_keep_the_good_photo_when_the_one_after_it_cannot_be_read() {
+        openHold(photo(1, "晚霞"))
+        arrive(broken(2, "路灯"))
+        assertEquals(listOf(Kept("晚霞", NotionColor.Default, Picture.Local("content://media/1"))), scribbles)
+        compose.onNode(hasText("上一张照片已经记下了，这张照片读不出来")).assertExists()
+        save()
+        assertEquals(Kept("路灯", NotionColor.Default, null), scribbles.last())
+        assertEquals(2, scribbles.size)
+    }
+
+    @Test
+    fun should_put_the_waiting_words_with_the_good_photo_when_the_one_before_it_cannot_be_read() {
+        openHold(broken(1, "晚霞"))
+        arrive(photo(2, "路灯"))
+        assertEquals("no blank picture is saved to make room", emptyList<Kept>(), scribbles)
+        compose.onNode(hasText("读不出来", substring = true)).assertDoesNotExist()
+        save()
+        assertEquals(listOf(Kept("晚霞\n路灯", NotionColor.Default, Picture.Local("content://media/2"))), scribbles)
     }
 }
