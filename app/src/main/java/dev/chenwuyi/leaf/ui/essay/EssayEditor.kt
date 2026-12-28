@@ -140,6 +140,7 @@ import dev.chenwuyi.leaf.ui.component.TagChip
 import dev.chenwuyi.leaf.ui.component.inputMode
 import dev.chenwuyi.leaf.ui.component.scribbleFill
 import dev.chenwuyi.leaf.ui.component.scribbleShape
+import dev.chenwuyi.leaf.ui.component.scrollEdgeFade
 import dev.chenwuyi.leaf.ui.theme.EditorBodyStyle
 import dev.chenwuyi.leaf.ui.theme.EditorTitleStyle
 import dev.chenwuyi.leaf.ui.theme.EssayHeadlineStyle
@@ -610,6 +611,7 @@ fun EssayEditor(
                         // Edge to edge: the sheet and its scrolling rows run under the gesture bar; only the end of
                         // the rows is padded clear of it (51, 2026-11-02: the rows used to stop short above it).
                         val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                        val rows = rememberScrollState()
                         InsertGrid(
                             pickable,
                             onPick,
@@ -619,7 +621,8 @@ fun EssayEditor(
                                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainer)
                                 .heightIn(max = 340.dp + navInset)
-                                .verticalScroll(rememberScrollState())
+                                .scrollEdgeFade(rows, bottom = 0.dp)
+                                .verticalScroll(rows)
                                 .padding(20.dp)
                                 .padding(bottom = navInset),
                         )
@@ -879,7 +882,8 @@ private fun OutlinePanel(open: Boolean, headings: List<EssayBlock.Paragraph>, on
                     Text("这篇还没有标题", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 // The list scrolls under the gesture bar; its end is padded clear of it.
-                LazyColumn(contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())) {
+                val rows = rememberLazyListState()
+                LazyColumn(Modifier.scrollEdgeFade(rows, bottom = 0.dp), state = rows, contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())) {
                     items(headings, key = { it.id }) { h ->
                         val level = when (h.type) { "heading_1" -> 0; "heading_2" -> 1; else -> 2 }
                         Text(
@@ -1057,7 +1061,8 @@ private fun ScribblePicker(open: Boolean, scribbles: List<Scribble>, onDismiss: 
                     Text("涂鸦墙还是空的", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 // The rows scroll under the gesture bar; the list's end is padded clear of it.
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp + navInset)) {
+                val rows = rememberLazyListState()
+                LazyColumn(Modifier.scrollEdgeFade(rows, bottom = 0.dp), state = rows, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp + navInset)) {
                     items(scribbles, key = { it.id }) { s ->
                         Row(
                             Modifier.fillMaxWidth().clip(scribbleShape(s)).background(tones.fill(s.color)).clickable { onPick(s) }.padding(horizontal = 16.dp, vertical = 12.dp),
