@@ -44,7 +44,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,6 +62,7 @@ import dev.chenwuyi.leaf.data.sync.ConnectPhase
 import dev.chenwuyi.leaf.data.sync.SyncStatus
 import dev.chenwuyi.leaf.data.voice.VoiceRecognizers
 import dev.chenwuyi.leaf.ui.capture.Capture
+import dev.chenwuyi.leaf.ui.capture.CaptureSaver
 import dev.chenwuyi.leaf.ui.capture.CaptureSheet
 import dev.chenwuyi.leaf.ui.capture.VoiceSession
 import dev.chenwuyi.leaf.ui.capture.canRecord
@@ -433,27 +433,6 @@ private fun Panes(
         }
     }
 }
-
-// Only a picked local photo is worth keeping across recreation; sample and remote pictures never open a sheet.
-private val CaptureSaver = Saver<Capture?, String>(
-    save = { c ->
-        when (c) {
-            // A shared or selected text arrives as the sheet's starting line; keep it too.
-            is Capture.Text -> "text:" + c.initial
-            Capture.Voice -> "voice"
-            is Capture.Photo -> (c.picture as? Picture.Local)?.let { "photo:" + it.uri } ?: ""
-            null -> ""
-        }
-    },
-    restore = { s ->
-        when {
-            s.startsWith("text:") -> Capture.Text(s.removePrefix("text:"))
-            s == "voice" -> Capture.Voice
-            s.startsWith("photo:") -> Capture.Photo(Picture.Local(s.removePrefix("photo:")))
-            else -> null
-        }
-    },
-)
 
 /** The wall's heading follows the drawer's pick, so a filtered wall says what it is showing. */
 private fun wallTitle(filter: HomeFilter): String = when (filter) {

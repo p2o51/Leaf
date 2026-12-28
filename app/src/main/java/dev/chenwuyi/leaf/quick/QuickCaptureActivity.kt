@@ -19,6 +19,9 @@ import dev.chenwuyi.leaf.data.voice.VoiceRecognizers
 import dev.chenwuyi.leaf.ui.capture.Capture
 import dev.chenwuyi.leaf.ui.capture.CaptureSheet
 import dev.chenwuyi.leaf.ui.capture.VoiceSession
+import dev.chenwuyi.leaf.ui.capture.captureFrom
+import dev.chenwuyi.leaf.ui.capture.saved
+import dev.chenwuyi.leaf.ui.capture.with
 import dev.chenwuyi.leaf.ui.theme.LeafMotion
 import dev.chenwuyi.leaf.AppTheme
 import kotlinx.coroutines.Job
@@ -36,7 +39,8 @@ class QuickCaptureActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        capture = QuickIntents.capture(intent) ?: return finish()
+        // A rotation brings back what the sheet held, which can be more than the last intent alone.
+        capture = (savedInstanceState?.getString(HeldKey)?.let(::captureFrom) ?: QuickIntents.capture(intent)) ?: return finish()
         val container = (application as LeafApplication).container
         setContent {
             AppTheme(container.appearance) {
@@ -75,10 +79,15 @@ class QuickCaptureActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         QuickIntents.capture(intent)?.let {
-            // Recreation (a rotation) rebuilds the sheet from the activity's intent, so it must be the latest one.
             setIntent(intent)
-            capture = it
+            // Over an unsaved scribble the new words are added to it; nothing written is thrown away.
+            capture = capture.with(it)
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(HeldKey, capture.saved())
     }
 
     override fun finish() {
@@ -90,3 +99,4 @@ class QuickCaptureActivity : ComponentActivity() {
 }
 
 private const val SlideOutMillis = 260L
+private const val HeldKey = "capture"

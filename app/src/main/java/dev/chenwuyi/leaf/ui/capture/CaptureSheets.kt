@@ -37,8 +37,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,6 +75,37 @@ sealed interface Capture {
     data class Photo(val picture: Picture, override val initial: String = "") : Capture
 }
 
+/**
+ * What the sheet holds when [next] arrives while this is still open and unsaved. Words sent to a photo
+ * become its words; the sheet itself keeps what was written so far and adds [next]'s words under it.
+ */
+fun Capture?.with(next: Capture): Capture = if (this is Capture.Photo && next is Capture.Text) copy(initial = next.initial) else next
+
+/** [more] on a line of its own under [draft]. */
+internal fun addLine(draft: String, more: String): String = when {
+    more.isBlank() -> draft
+    draft.isBlank() -> more
+    else -> draft.trimEnd() + "\n" + more
+}
+
+// Only a picked local photo is worth keeping across recreation; sample and remote pictures never open a sheet.
+internal fun Capture?.saved(): String = when (this) {
+    // A shared or selected text arrives as the sheet's starting line; keep it too.
+    is Capture.Text -> "text:$initial"
+    Capture.Voice -> "voice"
+    is Capture.Photo -> (picture as? Picture.Local)?.let { "photo:${it.uri}\n$initial" } ?: ""
+    null -> ""
+}
+
+internal fun captureFrom(saved: String): Capture? = when {
+    saved.startsWith("text:") -> Capture.Text(saved.removePrefix("text:"))
+    saved == "voice" -> Capture.Voice
+    saved.startsWith("photo:") -> saved.removePrefix("photo:").let { Capture.Photo(Picture.Local(it.substringBefore('\n')), it.substringAfter('\n', "")) }
+    else -> null
+}
+
+internal val CaptureSaver = Saver<Capture?, String>(save = { it.saved() }, restore = ::captureFrom)
+
 /** Paperleaf's PaperSheet: radius-xl on top, on paper-container, flat. */
 private val SheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 
@@ -99,6 +132,14 @@ fun CaptureSheet(
             delay(LeafMotion.SheetFinishMillis)
             finishing = false
         }
+    }
+    // One opening of the sheet is one draft. What arrives while it is open (a second share, over an unsaved
+    // first) joins the draft; what arrives after it was saved or closed starts an empty one.
+    var draft by rememberSaveable { mutableIntStateOf(0) }
+    var last by remember { mutableStateOf<Capture?>(null) }
+    if (capture != last) {
+        if (last == null || done) draft++
+        last = capture
     }
     // A new capture opens on the form, also when it comes during the pause.
     if (capture != null && (done || finishing)) {
@@ -129,7 +170,7 @@ fun CaptureSheet(
                 if (finished) {
                     SheetDone()
                 } else {
-                    SheetBody(shown, voice, hint) { text, color, photo ->
+                    SheetBody(shown, draft, voice, hint) { text, color, photo ->
                         finishing = true
                         done = true
                         onSave(text, color, photo)
@@ -169,9 +210,15 @@ private fun SheetDone() {
 }
 
 @Composable
-private fun SheetBody(capture: Capture, voice: VoiceSession, hint: String?, onSave: (String, NotionColor, Picture?) -> Unit) {
-    var text by rememberSaveable(capture) { mutableStateOf(capture.initial) }
-    var color by rememberSaveable(capture) { mutableStateOf(NotionColor.Default) }
+private fun SheetBody(capture: Capture, draft: Int, voice: VoiceSession, hint: String?, onSave: (String, NotionColor, Picture?) -> Unit) {
+    var text by rememberSaveable(draft) { mutableStateOf(capture.initial) }
+    var color by rememberSaveable(draft) { mutableStateOf(NotionColor.Default) }
+    // Saved with the text, so a rotation does not add the same words again.
+    var taken by rememberSaveable(draft) { mutableStateOf(capture.saved()) }
+    if (taken != capture.saved()) {
+        taken = capture.saved()
+        text = addLine(text, capture.initial)
+    }
     val focus = remember { FocusRequester() }
     val photo = (capture as? Capture.Photo)?.picture
     val canSave = text.isNotBlank() || photo != null
