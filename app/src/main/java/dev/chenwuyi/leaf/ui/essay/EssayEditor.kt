@@ -402,6 +402,8 @@ fun EssayEditor(
                                 Readable(Modifier.padding(top = if (cover != null) 14.dp else 0.dp)) {
                                     PlainField(draft.title, "标题", EssayHeadlineStyle, Modifier.onFocusChanged { if (it.isFocused) focused = null }) {
                                         edit(draft.copy(title = it.replace("\n", "")))
+                                    // Enter goes on to the page rather than doing nothing: a title is one line.
+                                    if ('\n' in it) focusNext = draft.blocks.firstOrNull { b -> b is EssayBlock.Paragraph }?.id
                                     }
                                 }
                             }
@@ -462,6 +464,8 @@ fun EssayEditor(
                                                 }
                                                 removing
                                             },
+                                            // A page with nothing on it yet says where the words go, as the 写作台 does.
+                                            opening = draft.blocks.size == 1,
                                         ) { text ->
                                             val (next, split) = EditorEdits.typed(draft, block.id, text, newId)
                                             edit(next)
@@ -945,7 +949,7 @@ private val SidePanelFrom = 760.dp
 private const val AdoptAfterMillis = 1_500L
 
 @Composable
-private fun TextBlock(block: EssayBlock.Paragraph, number: Int, modifier: Modifier, onText: (String) -> Unit) {
+private fun TextBlock(block: EssayBlock.Paragraph, number: Int, modifier: Modifier, opening: Boolean = false, onText: (String) -> Unit) {
     val tones = LocalNotionTones.current
     val tinted = block.color != NotionColor.Default
     val style = styleFor(block.type)
@@ -963,7 +967,7 @@ private fun TextBlock(block: EssayBlock.Paragraph, number: Int, modifier: Modifi
             Modifier
         }
         Box(Modifier.weight(1f).then(quote)) {
-            PlainField(block.text, placeholderFor(block.type), style, modifier, onText)
+            PlainField(block.text, if (opening && block.type == "paragraph") "开始写…" else placeholderFor(block.type), style, modifier, onText)
         }
     }
 }
