@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -227,7 +228,9 @@ private fun Tile(label: String, size: Dp, onClick: () -> Unit, face: @Composable
             Modifier.size(size).clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerLowest),
             contentAlignment = Alignment.Center,
         ) { face() }
-        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        // At a large text size 全部涂鸦 is wider than its tile and lost its last character; it steps down to fit.
+        val style = MaterialTheme.typography.labelMedium
+        Text(label, style = style, maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = style.fontSize * 0.7f, maxFontSize = style.fontSize))
     }
 }
 
